@@ -106,6 +106,7 @@ export const TOOL_ANNOTATION_ROWS = {
   get_social_stats: ['Get Social Stats', T, F, T, F], // DB read
   reschedule_social_post: ['Reschedule Social Post', F, F, T, T], // changes when (or whether) a post goes live on the platforms
   set_social_post_thumbnail: ['Set Social Post Thumbnail', F, F, T, T], // replaces the cover on a published YouTube video or stores it for a queued post
+  mark_social_post_manual: ['Mark Social Post Manual', F, F, T, F], // DB write: the scheduler stops publishing the post
   delete_social_post: ['Delete Social Post', F, T, T, F], // deletes draft or scheduled groups, irreversible
 } as const satisfies Record<string, Row>;
 

@@ -4,6 +4,7 @@
 //   POST   /api/social/posts             → create a submission: one row per platform
 //   PATCH  /api/social/posts?id=<group>  → reschedule a group (409 while PROCESSING);
 //          body {thumbnail, postId?} sets the cover, also on published YouTube posts
+//          body {state:'MANUAL', postId?, releaseUrl?} marks it posted manually
 //   DELETE /api/social/posts?id=<group>  → delete a group (PROCESSING rows survive)
 //
 // Auth: Supabase access token; teams share visibility both ways — every query
@@ -16,7 +17,7 @@ import { corsHeaders, corsPreflight } from '../src/lib/cors.js';
 import { socialStore, visibleOwnerIds, type MediaContent } from '../src/social/index.js';
 import { socialConfigFromEnv } from './social.js';
 import { setPostThumbnail } from '../src/social/thumbnail.js';
-import { applyToOwners, createPost, deleteVisible, listCalendar, type CreatePostInput } from '../src/social/posting.js';
+import { applyToOwners, createPost, deleteVisible, listCalendar, markManualVisible, type CreatePostInput } from '../src/social/posting.js';
 import type { GroupWriteResult } from '../src/social/store.js';
 
 function json(status: number, body: unknown, request: Request): Response {
@@ -86,8 +87,11 @@ export async function PATCH(request: Request): Promise<Response> {
 
   let body: {
     publishDate?: number;
-    /** 'QUEUE' schedules a DRAFT group; absent = plain reschedule. */
+    /** 'QUEUE' schedules a DRAFT group; 'MANUAL' marks it posted manually
+     *  (the engine skips it); absent = plain reschedule. */
     state?: string;
+    /** With state 'MANUAL': where the user posted it. */
+    releaseUrl?: string;
     /** Update caption + media (drafts and queued groups only). */
     content?: string;
     media?: Array<{ type?: string; url?: string; alt?: string; thumbnail?: string }>;
@@ -96,7 +100,7 @@ export async function PATCH(request: Request): Promise<Response> {
     /** Cover image URL. Published YouTube posts are updated on the platform;
      *  Instagram published posts answer 422 not_supported. */
     thumbnail?: string;
-    /** Limit a thumbnail change to one post of the group. */
+    /** Limit a thumbnail change (or a manual mark) to one post of the group. */
     postId?: string;
   };
   try {
@@ -134,6 +138,16 @@ export async function PATCH(request: Request): Promise<Response> {
       return json(has('unsupported') ? 422 : 502, { error: has('unsupported') ? 'not_supported' : 'thumbnail_failed', results }, request);
     }
     return json(200, { results }, request);
+  }
+
+  // Posted manually: the engine skips these rows from now on.
+  if (body.state === 'MANUAL') {
+    const releaseUrl = typeof body.releaseUrl === 'string' && body.releaseUrl.trim() ? body.releaseUrl.trim() : null;
+    if (releaseUrl && !/^https?:\/\//i.test(releaseUrl)) return json(400, { error: 'invalid_release_url' }, request);
+    const postId = typeof body.postId === 'string' && body.postId ? body.postId : undefined;
+    const { processing, count } = await markManualVisible(owners, postId ? { postId } : { groupId: id }, releaseUrl);
+    if (processing === 0 && count === 0) return json(404, { error: 'not_found' }, request);
+    return processingGuard({ processing }, { marked: count });
   }
 
   // Caption + media update (drafts/queued only — the guard rejects PROCESSING).
