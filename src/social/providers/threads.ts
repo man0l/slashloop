@@ -10,7 +10,7 @@
 
 import { BadBodyError, RefreshTokenError, isTransientError } from '../errors.js';
 import { assertPublicHttpUrl, providerFetch } from '../fetch.js';
-import { num } from '../metrics-util.js';
+import { metaTime, num } from '../metrics-util.js';
 import type {
   AuthTokenDetails,
   MetricsContext,
@@ -20,6 +20,8 @@ import type {
   PostResponse,
   ProviderId,
   ProviderPostContext,
+  RecentPost,
+  RecentPostsContext,
   SocialConfig,
   SocialProvider,
 } from '../types.js';
@@ -93,6 +95,19 @@ export class ThreadsProvider implements SocialProvider {
       if (row.name === 'shares') metrics.shares = value;
     }
     return metrics;
+  }
+
+  /** The account's latest 50 posts (threads_basic) — including the copies
+   *  Instagram's automatic share to Threads makes of a reel posted by hand. */
+  async recentPosts(ctx: RecentPostsContext): Promise<RecentPost[]> {
+    const res = await this.threadsGet<{ data?: Array<{ id?: string; permalink?: string; timestamp?: string; text?: string }> }>('/me/threads', ctx.token, {
+      fields: 'id,permalink,timestamp,text',
+      limit: '50',
+    });
+    return (res.data ?? []).flatMap((m) => {
+      const publishedAt = metaTime(m.timestamp);
+      return m.id && m.permalink && publishedAt !== null ? [{ id: String(m.id), permalink: m.permalink, publishedAt, text: m.text ?? '' }] : [];
+    });
   }
 
   async generateAuthUrl(cfg: SocialConfig, redirectUri: string, state: string): Promise<string> {

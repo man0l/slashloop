@@ -733,24 +733,30 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
     'mark_social_post_manual',
     'Mark a draft, queued, scrubbing or errored post as POSTED MANUALLY: the scheduler will not publish it, and it shows with state posted_manually '
       + '(e.g. the user posts it from the phone, or posted it by hand after an error). An undated draft takes the current time. '
-      + 'Pass groupId for every post in the group, or postId for one post; releaseUrl optionally records where it went live (call again to add it later). '
+      + 'Pass groupId for every post in the group, or postId for one post. releaseUrl / releaseUrls optionally record where it went live (call again to add them later): '
+      + 'each link lands only on the post of its own platform (an instagram.com link on the Instagram post, never on Threads); errors release_url_no_match when no post '
+      + 'in the target is on that link\'s platform, release_url_ambiguous when two are (pass postId). '
+      + 'Instagram and Threads posts are then looked up on the connected account (by link, else by caption and time — this also finds Instagram\'s automatic share to Threads); '
+      + 'once found they turn published with the real permalink and their views count in get_social_stats. '
       + 'Already-published posts are not touched. Returns error "processing" while a post in the group is publishing right now. Free.',
     {
       groupId: z.string().min(1).optional().describe('groupId from list_social_posts — marks every post in the group.'),
       postId: z.string().min(1).optional().describe('A single post id (posts[].id from list_social_posts) instead of the whole group.'),
-      releaseUrl: z.string().url().optional().describe('Public URL of the manually published post.'),
+      releaseUrl: z.string().url().optional().describe('Public URL of the manually published post; routed to the post on its platform.'),
+      releaseUrls: z.array(z.string().url()).max(20).optional().describe('Several public URLs at once, one per platform (e.g. the Instagram and the TikTok link).'),
     },
     { readOnlyHint: false },
-    ({ groupId, postId, releaseUrl }) => withCaller(async ({ userId, email }) => {
+    ({ groupId, postId, releaseUrl, releaseUrls }) => withCaller(async ({ userId, email }) => {
       if (!groupId && !postId) return text({ error: 'missing_target', message: 'Pass groupId or postId.' }, true);
-      if (releaseUrl && !/^https?:\/\//i.test(releaseUrl)) return text({ error: 'invalid_release_url', message: 'releaseUrl must be an http(s) URL.' }, true);
       const owners = await d.resolveOwners(userId, email);
-      const result = await d.markManual(owners, postId ? { postId } : { groupId }, releaseUrl ?? null);
-      if (result.processing > 0) return text({ error: 'processing', message: PROCESSING_MESSAGE, ...(postId ? { postId } : { groupId }) }, true);
+      const target = postId ? { postId } : { groupId };
+      const result = await d.markManual(owners, target, [...(releaseUrl ? [releaseUrl] : []), ...(releaseUrls ?? [])]);
+      if (!result.ok) return text({ error: result.error, message: result.message, ...target }, true);
+      if (result.processing > 0) return text({ error: 'processing', message: PROCESSING_MESSAGE, ...target }, true);
       if (result.count === 0) {
-        return text({ error: 'not_found', message: 'Nothing to mark: unknown id, or every post is already published.', ...(postId ? { postId } : { groupId }) }, true);
+        return text({ error: 'not_found', message: 'Nothing to mark: unknown id, or every post is already published.', ...target }, true);
       }
-      return text({ ...(postId ? { postId } : { groupId }), state: 'posted_manually', marked: result.count, ...(releaseUrl ? { releaseUrl } : {}) });
+      return text({ ...target, state: 'posted_manually', marked: result.count, linked: result.linked });
     }),
   );
 

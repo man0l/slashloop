@@ -9,8 +9,11 @@
 // rows between real refreshes, so running it per tick is
 // cheaper than a separate daily cron. ?refresh=1 raises the scan limit for
 // a manual full pass.
+//
+// The manual-post lookup (src/social/manual-lookup.ts) runs before the
+// metrics sync, so a post it finds gets its first counters in the same tick.
 
-import { socialEngineTick, socialMetricsTick, socialRefreshScan } from '../../src/social/index.js';
+import { socialEngineTick, socialManualLookupTick, socialMetricsTick, socialRefreshScan } from '../../src/social/index.js';
 import { socialConfigFromEnv } from '../social.js';
 import { corsHeaders } from '../../src/lib/cors.js';
 
@@ -49,6 +52,18 @@ async function runTick(request: Request): Promise<Response> {
     refresh = { scanned: 0, refreshed: 0, failed: 0, error: message };
   }
 
+  // Posts the user made by hand: find them on the account so their views
+  // count. Same isolation as the scans around it.
+  let lookup: { due: number; found: number; missing: number; failed: number; error?: string };
+  try {
+    lookup = await socialManualLookupTick(socialConfigFromEnv());
+    if (lookup.due > 0) console.log(`[social] manual lookup: ${JSON.stringify(lookup)}`);
+  } catch (err) {
+    const message = (err as Error).message || 'manual lookup failed';
+    console.error(`[social] manual lookup failed: ${message}`);
+    lookup = { due: 0, found: 0, missing: 0, failed: 0, error: message };
+  }
+
   // Metrics sync for published posts (calendar views). Same isolation: a
   // platform or D1 failure here never 500s a tick that already published.
   let metrics: { due: number; synced: number; failed: number; error?: string };
@@ -62,7 +77,7 @@ async function runTick(request: Request): Promise<Response> {
   }
 
   console.log(`[social] tick: ${JSON.stringify(report)}`);
-  return json(200, { ...report, refresh, metrics }, request);
+  return json(200, { ...report, refresh, lookup, metrics }, request);
 }
 
 /** GET /api/cron/social           → engine tick + bounded refresh scan
