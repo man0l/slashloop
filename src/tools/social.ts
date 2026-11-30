@@ -736,7 +736,7 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
       + 'Pass groupId for every post in the group, or postId for one post. releaseUrl / releaseUrls optionally record where it went live (call again to add them later): '
       + 'each link lands only on the post of its own platform (an instagram.com link on the Instagram post, never on Threads); errors release_url_no_match when no post '
       + 'in the target is on that link\'s platform, release_url_ambiguous when two are (pass postId). '
-      + 'Instagram and Threads posts are then looked up on the connected account (by link, else by caption and time — this also finds Instagram\'s automatic share to Threads); '
+      + 'Instagram, Threads and YouTube posts are then looked up on the connected account (by link, else by caption/title and time — this also finds Instagram\'s automatic share to Threads); '
       + 'once found they turn published with the real permalink and their views count in get_social_stats. '
       + 'Already-published posts are not touched. Returns error "processing" while a post in the group is publishing right now. Free.',
     {

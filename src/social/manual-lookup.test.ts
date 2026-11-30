@@ -1,6 +1,7 @@
 // Manual posts (SLA-1789): links route to their own platform, and the lookup
 // finds a hand-made post on the account — by link shortcode, or by caption and
-// time (Instagram's automatic share to Threads) — so its views reach the chart.
+// time (Instagram's automatic share to Threads), or by YouTube title — so its
+// views reach the chart.
 // Real store + migrations in an in-memory SQLite; only the platform listing is stubbed.
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
@@ -12,6 +13,7 @@ import { socialMetricsTick } from './metrics.js';
 import { metaTime } from './metrics-util.js';
 import { InstagramProvider } from './providers/instagram.js';
 import { ThreadsProvider } from './providers/threads.js';
+import { YouTubeProvider } from './providers/youtube.js';
 import type { RecentPost } from './types.js';
 
 const NOW = 1_800_000_000;
@@ -46,6 +48,7 @@ const row = (id: string) =>
 
 const ig = (id: string, code: string, publishedAt: number, text = CAPTION): RecentPost => ({ id, permalink: `https://www.instagram.com/reel/${code}/`, publishedAt, text });
 const th = (id: string, code: string, publishedAt: number, text = CAPTION): RecentPost => ({ id, permalink: `https://www.threads.com/@me/post/${code}`, publishedAt, text });
+const yt = (id: string, publishedAt: number, title = CAPTION, text = ''): RecentPost => ({ id, permalink: `https://www.youtube.com/watch?v=${id}`, publishedAt, text, title });
 
 beforeEach(() => {
   db = new Database(':memory:');
@@ -53,6 +56,7 @@ beforeEach(() => {
   setActiveClient({} as never, async (statements) => statements.map((st) => db.query(st.sql).all(...((st.params ?? []) as never[])) as unknown[]));
   addIntegration('ig', 'instagram');
   addIntegration('th', 'threads');
+  addIntegration('yt', 'youtube');
 });
 afterEach(() => db.close());
 
@@ -76,6 +80,10 @@ describe('links', () => {
     expect(postShortcode('threads', 'https://www.threads.net/@a/post/C9x')).toBe('C9x');
     // The Instagram link stored on a Threads row (the SLA-1789 bug) is not a Threads shortcode.
     expect(postShortcode('threads', 'https://www.instagram.com/reel/ABC/')).toBeNull();
+    expect(postShortcode('youtube', 'https://www.youtube.com/watch?v=d5MZ2Xbqbrc&t=3')).toBe('d5MZ2Xbqbrc');
+    expect(postShortcode('youtube', 'https://youtube.com/shorts/d5MZ2Xbqbrc?si=x')).toBe('d5MZ2Xbqbrc');
+    expect(postShortcode('youtube', 'https://youtu.be/d5MZ2Xbqbrc')).toBe('d5MZ2Xbqbrc');
+    expect(postShortcode('youtube', 'https://www.youtube.com/@mogging-u4s')).toBeNull();
   });
 
   test('routeLinks sends each link to its own post', () => {
@@ -116,6 +124,15 @@ describe('matchRecentPost', () => {
     expect(matchRecentPost('threads', [th('x', 'X', NOW, 'gm friends')], { ...want, caption: 'gm' }, new Set())).toBeNull();
   });
 
+  test('YouTube: matched by video id in any link form, or by title when there is no link', () => {
+    const recent = [yt('d5MZ2Xbqbrc', NOW + 3 * MIN), yt('other', NOW, 'Not our video at all, different words')];
+    expect(matchRecentPost('youtube', recent, { ...want, releaseUrl: 'https://youtube.com/shorts/d5MZ2Xbqbrc' }, new Set())?.id).toBe('d5MZ2Xbqbrc');
+    expect(matchRecentPost('youtube', recent, want, new Set())?.id).toBe('d5MZ2Xbqbrc');
+    // A title cut short of the caption still matches; so does the caption pasted as description only.
+    expect(matchRecentPost('youtube', [yt('t', NOW, 'Three habits that fixed my skin')], want, new Set())?.id).toBe('t');
+    expect(matchRecentPost('youtube', [yt('d', NOW, 'my video', `${CAPTION}\n#shorts`)], want, new Set())?.id).toBe('d');
+  });
+
   test('retry cadence: 2 min for the first hour, then 30 min, then 12 h', () => {
     expect(lookupInterval(0)).toBe(2 * MIN);
     expect(lookupInterval(H)).toBe(30 * MIN);
@@ -150,6 +167,21 @@ describe('socialManualLookupTick', () => {
     } finally {
       metrics.mockRestore();
       thMetrics.mockRestore();
+    }
+  });
+
+  test('finds a hand-uploaded YouTube Short by its title and syncs its views', async () => {
+    addManual('p-yt', 'yt', 'youtube', NOW - 10 * MIN);
+    const ytList = spyOn(YouTubeProvider.prototype, 'recentPosts').mockResolvedValue([yt('old', NOW - 5 * 24 * H, 'older short'), yt('d5MZ2Xbqbrc', NOW - 9 * MIN)]);
+    const ytMetrics = spyOn(YouTubeProvider.prototype, 'fetchMetrics').mockResolvedValue({ views: 12 });
+    try {
+      expect(await socialManualLookupTick({}, { nowSeconds: NOW })).toEqual({ due: 1, found: 1, missing: 0, failed: 0 });
+      expect(row('p-yt')).toMatchObject({ state: 'PUBLISHED', release_id: 'd5MZ2Xbqbrc', release_url: 'https://www.youtube.com/watch?v=d5MZ2Xbqbrc', published_at: NOW - 9 * MIN });
+      expect((await socialMetricsTick({}, { nowSeconds: NOW })).synced).toBe(1);
+      expect(db.query('SELECT post_id, views FROM social_post_metrics_daily').all()).toEqual([{ post_id: 'p-yt', views: 12 }]);
+    } finally {
+      ytList.mockRestore();
+      ytMetrics.mockRestore();
     }
   });
 
@@ -196,6 +228,33 @@ describe('socialManualLookupTick', () => {
       expect(row('p')).toMatchObject({ metrics_next_at: NOW + 24 * H, metrics_error: 'Account disconnected' });
     } finally {
       igList.mockRestore();
+    }
+  });
+});
+
+describe('YouTubeProvider.recentPosts', () => {
+  test('lists the uploads playlist: video id, watch link, publish time, title and description', async () => {
+    const calls: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string) => {
+      calls.push(String(url));
+      if (String(url).includes('/channels?')) return Response.json({ items: [{ contentDetails: { relatedPlaylists: { uploads: 'UUabc' } } }] });
+      return Response.json({
+        items: [
+          { snippet: { title: 'carter asked for a scan #storytime', description: 'desc', publishedAt: '2026-11-30T16:40:00Z' }, contentDetails: { videoId: 'd5MZ2Xbqbrc', videoPublishedAt: '2026-11-30T16:35:00Z' } },
+          { snippet: { title: 'no id' }, contentDetails: {} },
+        ],
+      });
+    }) as never;
+    try {
+      expect(await new YouTubeProvider().recentPosts({ token: 't', integration: { internalId: 'UCabc', profile: 'me' } })).toEqual([
+        { id: 'd5MZ2Xbqbrc', permalink: 'https://www.youtube.com/watch?v=d5MZ2Xbqbrc', publishedAt: Date.parse('2026-11-30T16:35:00Z') / 1000, text: 'desc', title: 'carter asked for a scan #storytime' },
+      ]);
+      expect(calls[1]).toContain('playlistId=UUabc');
+      // Never the 100-unit search.list.
+      expect(calls.some((u) => u.includes('/search?'))).toBe(false);
+    } finally {
+      globalThis.fetch = realFetch;
     }
   });
 });

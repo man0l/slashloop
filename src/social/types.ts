@@ -118,6 +118,8 @@ export interface RecentPost {
   publishedAt: number;
   /** Caption / post text ('' when none). */
   text: string;
+  /** A separate title (YouTube), matched like the caption. */
+  title?: string;
 }
 
 export interface ThumbnailContext {
