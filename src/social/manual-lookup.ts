@@ -6,8 +6,8 @@
 //
 // Matching, per row:
 //   - its link carries a shortcode → the account post with that shortcode;
-//   - no usable link → a post whose caption starts like ours, published in a
-//     window around the planned time (closest wins). This is also how
+//   - no usable link → a post whose caption (or YouTube title) starts like
+//     ours, published in a window around the planned time (closest wins). This is also how
 //     Instagram's automatic share to Threads is found for the Threads row.
 // A platform id another row of the account already holds is never taken.
 //
@@ -73,7 +73,10 @@ export function matchRecentPost(
   if (code) return pool.find((p) => postShortcode(provider, p.permalink) === code) ?? null;
   const caption = captionKey(want.caption);
   const hits = pool.filter(
-    (p) => p.publishedAt >= want.publishDate - MATCH_BEFORE && p.publishedAt <= want.publishDate + MATCH_AFTER && captionsMatch(caption, captionKey(p.text)),
+    (p) =>
+      p.publishedAt >= want.publishDate - MATCH_BEFORE &&
+      p.publishedAt <= want.publishDate + MATCH_AFTER &&
+      (captionsMatch(caption, captionKey(p.text)) || (!!p.title && captionsMatch(caption, captionKey(p.title)))),
   );
   hits.sort((a, b) => Math.abs(a.publishedAt - want.publishDate) - Math.abs(b.publishedAt - want.publishDate));
   return hits[0] ?? null;

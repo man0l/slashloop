@@ -23,8 +23,8 @@ workspace-scoped. OAuth connecting happens in the web app, never over MCP.
    `posted_manually`). `mark_social_post_manual({ groupId | postId, releaseUrl?, releaseUrls? })`
    switches an existing draft/queued/errored post to that state. Each link lands
    only on the post of its own platform (an Instagram link never on Threads).
-   Instagram/Threads posts are then found on the account (by link, else caption
-   and time — incl. Instagram's auto-share to Threads) and turn `published`, so
+   Instagram/Threads/YouTube posts are then found on the account (by link, else
+   caption or title and time — incl. Instagram's auto-share to Threads) and turn `published`, so
    their views count in `get_social_stats`; until then they add no views.
    `list_social_posts` returns at most `limit` groups (default 50); narrow it with
    `state` (e.g. `["queued"]`) and `lane`, or page with `truncated.nextFrom`.

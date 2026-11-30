@@ -23,6 +23,8 @@ import type {
   PostResponse,
   ProviderId,
   ProviderPostContext,
+  RecentPost,
+  RecentPostsContext,
   SocialConfig,
   SocialProvider,
   ThumbnailContext,
@@ -176,6 +178,24 @@ export class YouTubeProvider implements SocialProvider {
     if (!uploadUri) throw new BadBodyError('Could not start the YouTube upload session');
 
     return { pendingData: { uploadUri, videoSize, uploadedBytes: 0, thumbnail: media.thumbnail ?? '', videoId: null } };
+  }
+
+  /** The channel's latest 50 uploads (youtube.readonly; channels + playlistItems,
+   *  1 quota unit each — search.list would be 100) — videos the user uploaded
+   *  by hand, found by link, else by title or description. */
+  async recentPosts(ctx: RecentPostsContext): Promise<RecentPost[]> {
+    const get = (path: string) =>
+      providerFetch(`${API}${path}`, { headers: { Authorization: `Bearer ${ctx.token}` }, classify: this.classify }).then((r) => r.json() as Promise<Record<string, any>>);
+    const channel = await get('/channels?part=contentDetails&mine=true');
+    const uploads = channel?.items?.[0]?.contentDetails?.relatedPlaylists?.uploads;
+    if (!uploads) throw new BadBodyError('YouTube returned no uploads playlist for this channel');
+    const res = await get(`/playlistItems?part=snippet,contentDetails&maxResults=50&playlistId=${encodeURIComponent(uploads)}`);
+    return ((res?.items ?? []) as Array<Record<string, any>>).flatMap((item) => {
+      const id = item?.contentDetails?.videoId;
+      const at = Date.parse(item?.contentDetails?.videoPublishedAt ?? item?.snippet?.publishedAt ?? '');
+      if (!id || !Number.isFinite(at)) return [];
+      return [{ id: String(id), permalink: `https://www.youtube.com/watch?v=${id}`, publishedAt: Math.floor(at / 1000), text: item.snippet?.description ?? '', title: item.snippet?.title ?? '' }];
+    });
   }
 
   /** videos.list statistics — covered by the youtube.readonly scope. */

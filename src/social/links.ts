@@ -24,18 +24,21 @@ export function providerForUrl(url: string): ProviderId | null {
   return HOSTS.find(([, re]) => re.test(host))?.[0] ?? null;
 }
 
-const SHORTCODE: Partial<Record<ProviderId, RegExp>> = {
+const SHORTCODE: Partial<Record<ProviderId, (u: URL) => string | null | undefined>> = {
   // /p/X, /reel/X, /reels/X, /tv/X — also behind a /<username>/ prefix.
-  instagram: /\/(?:p|reels?|tv)\/([A-Za-z0-9_-]+)/,
+  instagram: (u) => /\/(?:p|reels?|tv)\/([A-Za-z0-9_-]+)/.exec(u.pathname)?.[1],
   // /@user/post/X
-  threads: /\/post\/([A-Za-z0-9_-]+)/,
+  threads: (u) => /\/post\/([A-Za-z0-9_-]+)/.exec(u.pathname)?.[1],
+  // watch?v=X, /shorts/X, /live/X, youtu.be/X — the 11-char video id.
+  youtube: (u) =>
+    u.searchParams.get('v') ?? (u.hostname.endsWith('youtu.be') ? /^\/([A-Za-z0-9_-]{11})/ : /\/(?:shorts|live|embed)\/([A-Za-z0-9_-]{11})/).exec(u.pathname)?.[1],
 };
 
 /** The post's shortcode in a permalink; null for a profile link or another platform. */
 export function postShortcode(provider: ProviderId, url: string | null | undefined): string | null {
   if (!url || providerForUrl(url) !== provider) return null;
   try {
-    return SHORTCODE[provider]?.exec(new URL(url).pathname)?.[1] ?? null;
+    return SHORTCODE[provider]?.(new URL(url)) ?? null;
   } catch {
     return null;
   }
