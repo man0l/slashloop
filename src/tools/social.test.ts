@@ -66,7 +66,7 @@ async function createDraft(owner = 'alice', integrationIds = ['tt-a']) {
 
 beforeEach(() => {
   db = new Database(':memory:');
-  for (const f of ['0005_social_scheduler.sql', '0025_social_lanes.sql', '0029_social_insights_status.sql', '0032_social_default_board.sql']) {
+  for (const f of ['0005_social_scheduler.sql', '0025_social_lanes.sql', '0026_social_post_metrics.sql', '0029_social_insights_status.sql', '0032_social_default_board.sql', '0033_social_manual_links.sql']) {
     db.exec(readFileSync(new URL(`../../prisma/d1-migrations/${f}`, import.meta.url), 'utf8'));
   }
   setActiveClient({} as never, async (statements) => statements.map((st) => db.query(st.sql).all(...((st.params ?? []) as never[])) as unknown[]));
@@ -212,7 +212,7 @@ describe('create_social_post', () => {
 
 describe('get_social_stats', () => {
   test('returns per-account buckets for the caller, defaulting to the last 30 days', async () => {
-    for (const f of ['0026_social_post_metrics.sql', '0027_social_post_more_metrics.sql', '0031_social_post_metrics_daily.sql']) {
+    for (const f of ['0027_social_post_more_metrics.sql', '0031_social_post_metrics_daily.sql']) {
       db.exec(readFileSync(new URL(`../../prisma/d1-migrations/${f}`, import.meta.url), 'utf8'));
     }
     db.run(`INSERT INTO social_posts (id, group_id, owner_id, integration_id, provider, state, publish_date, content, attempts, created_at, updated_at, published_at, views)
@@ -230,7 +230,7 @@ describe('get_social_stats', () => {
   });
 
   test('day returns the per-post breakdown and validates the date', async () => {
-    for (const f of ['0026_social_post_metrics.sql', '0027_social_post_more_metrics.sql', '0031_social_post_metrics_daily.sql']) {
+    for (const f of ['0027_social_post_more_metrics.sql', '0031_social_post_metrics_daily.sql']) {
       db.exec(readFileSync(new URL(`../../prisma/d1-migrations/${f}`, import.meta.url), 'utf8'));
     }
     db.run(`INSERT INTO social_posts (id, group_id, owner_id, integration_id, provider, state, publish_date, content, attempts, created_at, updated_at, published_at)
@@ -446,16 +446,51 @@ describe('posted manually (SLA-1787)', () => {
     expect(noDate.body.error).toBe('manual_needs_publish_date');
   });
 
-  test('mark_social_post_manual stops a queued group from publishing and records the URL', async () => {
+  test('mark_social_post_manual stops a queued group from publishing and links only the matching platform', async () => {
     const groupId = (await call('create_social_post', { integrationIds: ['tt-a', 'ig-a'], content: 'q', media: [IMG], publishAt: FUTURE })).body.groupId;
     const { isError, body } = await call('mark_social_post_manual', { groupId, releaseUrl: 'https://www.tiktok.com/@a/video/1' });
     expect(isError).toBe(false);
-    expect(body).toMatchObject({ groupId, marked: 2, state: 'posted_manually' });
+    expect(body).toMatchObject({ groupId, marked: 2, state: 'posted_manually', linked: [{ provider: 'tiktok', releaseUrl: 'https://www.tiktok.com/@a/video/1' }] });
     expect(claimDue()).toEqual([]);
     const listed = await call('list_social_posts', { from: '2026-11-03T00:00:00Z' });
     const group = listed.body.posts.find((g: { groupId: string }) => g.groupId === groupId);
     expect(group.state).toBe('posted_manually');
-    expect(group.posts.every((p: { state: string; releaseUrl: string }) => p.state === 'MANUAL' && p.releaseUrl === 'https://www.tiktok.com/@a/video/1')).toBe(true);
+    const links = Object.fromEntries(group.posts.map((p: { provider: string; state: string; releaseUrl: string | null }) => [p.provider, [p.state, p.releaseUrl]]));
+    // SLA-1789: the TikTok link never lands on the Instagram post.
+    expect(links).toEqual({ tiktok: ['MANUAL', 'https://www.tiktok.com/@a/video/1'], instagram: ['MANUAL', null] });
+  });
+
+  test('releaseUrls links several platforms at once; a later link leaves the others alone', async () => {
+    addIntegration('th-a', 'alice', 'threads');
+    const groupId = (await call('create_social_post', { integrationIds: ['tt-a', 'ig-a', 'th-a'], content: 'q', publishAt: FUTURE, manual: true })).body.groupId;
+    await call('mark_social_post_manual', { groupId, releaseUrls: ['https://www.instagram.com/reel/ABC123/', 'https://www.tiktok.com/@a/video/9'] });
+    await call('mark_social_post_manual', { groupId, releaseUrl: 'https://www.threads.com/@a/post/XYZ' });
+    const urls = db.query('SELECT provider, release_url FROM social_posts WHERE group_id = ? ORDER BY provider').all(groupId);
+    expect(urls).toEqual([
+      { provider: 'instagram', release_url: 'https://www.instagram.com/reel/ABC123/' },
+      { provider: 'threads', release_url: 'https://www.threads.com/@a/post/XYZ' },
+      { provider: 'tiktok', release_url: 'https://www.tiktok.com/@a/video/9' },
+    ]);
+  });
+
+  test('a link no post can take is rejected before anything is written', async () => {
+    addIntegration('ig-a2', 'alice', 'instagram');
+    const groupId = (await call('create_social_post', { integrationIds: ['tt-a'], content: 'q', media: [IMG], publishAt: FUTURE })).body.groupId;
+    const noMatch = await call('mark_social_post_manual', { groupId, releaseUrl: 'https://www.instagram.com/p/ABC/' });
+    expect(noMatch.isError).toBe(true);
+    expect(noMatch.body.error).toBe('release_url_no_match');
+    expect(rowsOf(groupId).map((r) => r.state)).toEqual(['QUEUE']);
+
+    // A link to the wrong platform for an explicit post is no match either.
+    const [tt] = db.query('SELECT id FROM social_posts WHERE group_id = ?').all(groupId) as Array<{ id: string }>;
+    expect((await call('mark_social_post_manual', { postId: tt!.id, releaseUrl: 'https://www.threads.net/@a/post/X' })).body.error).toBe('release_url_no_match');
+
+    // Two Instagram accounts: the link needs a postId.
+    const two = (await call('create_social_post', { integrationIds: ['ig-a', 'ig-a2'], content: 'q', media: [IMG], publishAt: FUTURE })).body.groupId;
+    expect((await call('mark_social_post_manual', { groupId: two, releaseUrl: 'https://www.instagram.com/p/ABC/' })).body.error).toBe('release_url_ambiguous');
+    const [first] = db.query('SELECT id FROM social_posts WHERE group_id = ? ORDER BY id').all(two) as Array<{ id: string }>;
+    const one = await call('mark_social_post_manual', { postId: first!.id, releaseUrl: 'https://www.instagram.com/p/ABC/' });
+    expect(one.body).toMatchObject({ marked: 1, linked: [{ postId: first!.id, provider: 'instagram' }] });
   });
 
   test('postId marks one platform; an undated draft takes now as its date', async () => {

@@ -17,7 +17,7 @@ import { createRegistry, getProvider } from './registry.js';
 import * as store from './store.js';
 import { isAuthFailure, isSubrequestLimit, RefreshTokenError } from './errors.js';
 import { METRIC_KEYS } from './types.js';
-import type { MetricKey, MetricsContext, PostMetrics, SocialConfig, SocialIntegrationRow, SocialPostRow } from './types.js';
+import type { MetricKey, MetricsContext, PostMetrics, SocialConfig, SocialIntegrationRow, SocialPostRow, SocialProvider } from './types.js';
 
 const MINUTE = 60;
 const HOUR = 60 * MINUTE;
@@ -110,14 +110,25 @@ async function fetchWithRefresh(
   now: number,
 ): Promise<PostMetrics> {
   const provider = getProvider(registry, post.provider);
-  const ctx: MetricsContext = {
-    token: integration.token,
+  const ctx: Omit<MetricsContext, 'token'> = {
     releaseId: post.release_id ?? '',
     releaseUrl: post.release_url,
     integration: { internalId: integration.internal_id, profile: integration.profile ?? '' },
     publishedAt: post.published_at ?? post.publish_date,
   };
+  return withFreshToken(provider, cfg, integration, now, (token) => provider.fetchMetrics!({ ...ctx, token }));
+}
 
+/** Call the platform with the account's token: refreshed first when it is
+ *  about to expire, and once more after a token rejection. A failed refresh
+ *  flags the account for reconnect, exactly like the publish path. */
+export async function withFreshToken<T>(
+  provider: SocialProvider,
+  cfg: SocialConfig,
+  integration: SocialIntegrationRow,
+  now: number,
+  call: (token: string) => Promise<T>,
+): Promise<T> {
   const expired = integration.token_expires_at !== null && integration.token_expires_at <= now + 60;
   let refreshed = false;
   const refresh = async () => {
@@ -128,7 +139,6 @@ async function fetchWithRefresh(
       // Later posts on the same account reuse the cached row.
       integration.token = fresh.accessToken;
       integration.token_expires_at = now + (fresh.expiresIn ?? 0);
-      ctx.token = fresh.accessToken;
       refreshed = true;
     } catch (err) {
       if (isAuthFailure(err)) await store.markIntegrationRefreshNeeded(integration.id, 'Token refresh failed — please reconnect this account');
@@ -138,11 +148,11 @@ async function fetchWithRefresh(
 
   if (expired) await refresh();
   try {
-    return await provider.fetchMetrics!(ctx);
+    return await call(integration.token);
   } catch (err) {
     if (!(err instanceof RefreshTokenError) || refreshed) throw err;
     await refresh();
-    return await provider.fetchMetrics!(ctx);
+    return await call(integration.token);
   }
 }
 

@@ -4,7 +4,8 @@
 //   POST   /api/social/posts             → create a submission: one row per platform
 //   PATCH  /api/social/posts?id=<group>  → reschedule a group (409 while PROCESSING);
 //          body {thumbnail, postId?} sets the cover, also on published YouTube posts
-//          body {state:'MANUAL', postId?, releaseUrl?} marks it posted manually
+//          body {state:'MANUAL', postId?, releaseUrl?, releaseUrls?} marks it posted manually;
+//          each link lands only on the post of its own platform
 //   DELETE /api/social/posts?id=<group>  → delete a group (PROCESSING rows survive)
 //
 // Auth: Supabase access token; teams share visibility both ways — every query
@@ -90,8 +91,11 @@ export async function PATCH(request: Request): Promise<Response> {
     /** 'QUEUE' schedules a DRAFT group; 'MANUAL' marks it posted manually
      *  (the engine skips it); absent = plain reschedule. */
     state?: string;
-    /** With state 'MANUAL': where the user posted it. */
+    /** With state 'MANUAL': where the user posted it. Each link is routed to
+     *  the post on its own platform (src/social/links.ts). */
     releaseUrl?: string;
+    /** With state 'MANUAL': several links at once, one per platform. */
+    releaseUrls?: string[];
     /** Update caption + media (drafts and queued groups only). */
     content?: string;
     media?: Array<{ type?: string; url?: string; alt?: string; thumbnail?: string }>;
@@ -142,12 +146,15 @@ export async function PATCH(request: Request): Promise<Response> {
 
   // Posted manually: the engine skips these rows from now on.
   if (body.state === 'MANUAL') {
-    const releaseUrl = typeof body.releaseUrl === 'string' && body.releaseUrl.trim() ? body.releaseUrl.trim() : null;
-    if (releaseUrl && !/^https?:\/\//i.test(releaseUrl)) return json(400, { error: 'invalid_release_url' }, request);
+    const urls = [body.releaseUrl, ...(Array.isArray(body.releaseUrls) ? body.releaseUrls : [])]
+      .filter((u): u is string => typeof u === 'string' && Boolean(u.trim()))
+      .map((u) => u.trim());
     const postId = typeof body.postId === 'string' && body.postId ? body.postId : undefined;
-    const { processing, count } = await markManualVisible(owners, postId ? { postId } : { groupId: id }, releaseUrl);
+    const result = await markManualVisible(owners, postId ? { postId } : { groupId: id }, urls);
+    if (!result.ok) return json(400, { error: result.error, message: result.message }, request);
+    const { processing, count, linked } = result;
     if (processing === 0 && count === 0) return json(404, { error: 'not_found' }, request);
-    return processingGuard({ processing }, { marked: count });
+    return processingGuard({ processing }, { marked: count, linked });
   }
 
   // Caption + media update (drafts/queued only — the guard rejects PROCESSING).

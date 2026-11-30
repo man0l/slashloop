@@ -464,21 +464,27 @@ export async function scheduleGroup(ownerId: string, groupId: string, publishDat
 /** States a "posted manually" mark may replace: anything the engine has not
  *  started (PROCESSING) or finished (PUBLISHED). MANUAL itself is included so
  *  a release URL can be added after the fact. */
-const MANUAL_SOURCE_STATES = "('QUEUE', 'ERROR', 'DRAFT', 'SCRUB', 'MANUAL')";
+export const MANUAL_SOURCES: ReadonlyArray<SocialPostRow['state']> = ['QUEUE', 'ERROR', 'DRAFT', 'SCRUB', 'MANUAL'];
+const MANUAL_SOURCE_STATES = `(${MANUAL_SOURCES.map((s) => `'${s}'`).join(', ')})`;
 
 /** The user posts (or posted) these rows by hand: → MANUAL, so the engine
  *  never claims them. Undated drafts take `now` as their date so they land on
  *  the calendar. Scoped to one post when `postId`, else the whole group; a
  *  group with a PROCESSING row is left untouched (409 upstream), same as
- *  reschedule. `marked` is the set selected inside the same atomic batch. */
+ *  reschedule. `marked` is the set selected inside the same atomic batch.
+ *  `links` maps post id → its own link (routed per platform upstream, see
+ *  links.ts); other rows keep theirs. Every marked row's manual lookup
+ *  (manual-lookup.ts) is due again — the link may be new. */
 export async function markGroupManual(
   ownerId: string,
   target: { groupId?: string; postId?: string },
-  releaseUrl: string | null,
+  links: ReadonlyMap<string, string>,
 ): Promise<{ marked: number; processing: number }> {
   const now = nowSeconds();
   const scope = target.postId ? 'id = ?1' : 'group_id = ?1';
   const key = target.postId ?? target.groupId ?? '';
+  const linkCases = [...links.keys()].map((_, i) => `WHEN ?${4 + 2 * i} THEN ?${5 + 2 * i}`).join(' ');
+  const releaseUrl = linkCases ? `CASE id ${linkCases} ELSE release_url END` : 'release_url';
   const results = await rawBatch([
     {
       sql: target.postId
@@ -493,15 +499,71 @@ export async function markGroupManual(
     },
     {
       sql: `UPDATE social_posts
-            SET state = 'MANUAL', release_url = COALESCE(?3, release_url), error = NULL, pending_data = NULL,
-                publish_date = CASE WHEN publish_date = 0 THEN ?4 ELSE publish_date END, updated_at = ?4
+            SET state = 'MANUAL', release_url = ${releaseUrl}, error = NULL, pending_data = NULL,
+                publish_date = CASE WHEN publish_date = 0 THEN ?3 ELSE publish_date END, updated_at = ?3,
+                metrics_next_at = NULL, metrics_error = NULL
             WHERE ${scope} AND owner_id = ?2 AND state IN ${MANUAL_SOURCE_STATES}
               AND NOT EXISTS (SELECT 1 FROM social_posts p WHERE p.${scope} AND p.owner_id = ?2 AND p.state = 'PROCESSING')`,
-      params: [key, ownerId, releaseUrl, now],
+      params: [key, ownerId, now, ...[...links].flat()],
     },
   ]);
   const processing = Number((results[0]?.[0] as { n?: number } | undefined)?.n ?? 0);
   return { marked: processing > 0 ? 0 : (results[1] ?? []).length, processing };
+}
+
+// ── manual lookup ───────────────────────────────────────────────────────────
+// A MANUAL row has no platform id, so no metrics sync and no views on the
+// chart. manual-lookup.ts finds it on the account; metrics_next_at doubles as
+// the next lookup time on these rows (NULL = due now) and metrics_error as
+// the last lookup outcome.
+
+/** MANUAL rows with no platform id whose publish time is past, most overdue first. */
+export async function manualPostsDueForLookup(providers: string[], limit: number, now: number, since: number): Promise<SocialPostRow[]> {
+  if (!providers.length) return [];
+  const list = providers.map((_, i) => `?${i + 4}`).join(', ');
+  return rows<SocialPostRow>(
+    await rawBatch([
+      {
+        sql: `SELECT * FROM social_posts
+              WHERE state = 'MANUAL' AND release_id IS NULL AND publish_date <= ?1 AND publish_date >= ?3
+                AND (metrics_next_at IS NULL OR metrics_next_at <= ?1) AND provider IN (${list})
+              ORDER BY COALESCE(metrics_next_at, 0) ASC, publish_date ASC LIMIT ?2`,
+        params: [now, limit, since, ...providers],
+      },
+    ]),
+  );
+}
+
+/** Platform ids already held by the account's rows — never matched twice. */
+export async function takenReleaseIds(integrationId: string): Promise<Set<string>> {
+  const found = rows<{ release_id: string }>(
+    await rawBatch([{ sql: 'SELECT release_id FROM social_posts WHERE integration_id = ?1 AND release_id IS NOT NULL', params: [integrationId] }]),
+  );
+  return new Set(found.map((r) => r.release_id));
+}
+
+/** Found on the platform: the row becomes PUBLISHED with the real id and
+ *  permalink, and its first metrics sync is due right away (the post has
+ *  been live for a while). A row re-marked or deleted meanwhile is left alone. */
+export async function markManualFound(id: string, releaseId: string, releaseUrl: string, publishedAt: number, now = nowSeconds()): Promise<void> {
+  await rawBatch([
+    {
+      sql: `UPDATE social_posts SET state = 'PUBLISHED', release_id = ?2, release_url = ?3, published_at = ?4, metrics_next_at = ?5,
+              metrics_error = NULL, error = NULL, updated_at = ?5
+            WHERE id = ?1 AND state = 'MANUAL' AND release_id IS NULL`,
+      params: [id, releaseId, releaseUrl, publishedAt, now],
+    },
+  ]);
+}
+
+/** Not found (yet), or the lookup failed: try again at `nextAt`. */
+export async function saveLookupMiss(id: string, message: string, nextAt: number): Promise<void> {
+  await rawBatch([
+    {
+      sql: "UPDATE social_posts SET metrics_next_at = ?2, metrics_error = ?3 WHERE id = ?1 AND state = 'MANUAL'",
+      params: [id, nextAt, message.slice(0, 300)],
+    },
+  ]);
 }
 
 export async function deleteGroup(ownerId: string, groupId: string): Promise<GroupWriteResult & { deleted: number }> {

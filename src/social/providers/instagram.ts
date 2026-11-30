@@ -29,7 +29,7 @@
 
 import { BadBodyError, ReconnectError, RefreshTokenError, TransientProviderError, isTransientError } from '../errors.js';
 import { assertPublicHttpUrl, providerFetch } from '../fetch.js';
-import { num } from '../metrics-util.js';
+import { metaTime, num } from '../metrics-util.js';
 import type {
   AuthTokenDetails,
   MetricsContext,
@@ -38,6 +38,8 @@ import type {
   PostMetrics,
   PostResponse,
   ProviderPostContext,
+  RecentPost,
+  RecentPostsContext,
   SocialConfig,
   SocialProvider,
 } from '../types.js';
@@ -128,6 +130,20 @@ export class InstagramProvider implements SocialProvider {
       metrics.insightsStatus = insightsFailureReason(err);
     }
     return metrics;
+  }
+
+  /** The account's latest 50 media (instagram_business_basic) — posts the
+   *  user made by hand, found by permalink or caption. */
+  async recentPosts(ctx: RecentPostsContext): Promise<RecentPost[]> {
+    const res = await this.graph<{ data?: Array<{ id?: string; permalink?: string; timestamp?: string; caption?: string }> }>('/me/media', {
+      fields: 'id,permalink,timestamp,caption',
+      limit: '50',
+      access_token: ctx.token,
+    });
+    return (res.data ?? []).flatMap((m) => {
+      const publishedAt = metaTime(m.timestamp);
+      return m.id && m.permalink && publishedAt !== null ? [{ id: String(m.id), permalink: m.permalink, publishedAt, text: m.caption ?? '' }] : [];
+    });
   }
 
   classify = (body: string, status: number): 'refresh-token' | 'reconnect' | 'bad-body' | 'retry' | undefined => {

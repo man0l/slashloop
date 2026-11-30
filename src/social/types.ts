@@ -100,6 +100,24 @@ export interface SocialProvider {
   /** Lifetime counters for a published post. Absent = the platform exposes
    *  none to our scopes; the metrics tick never selects the provider. */
   fetchMetrics?(ctx: MetricsContext): Promise<PostMetrics>;
+  /** The account's latest posts, newest first — how a post the user made by
+   *  hand is found (manual-lookup.ts). Absent = no lookup on this platform. */
+  recentPosts?(ctx: RecentPostsContext): Promise<RecentPost[]>;
+}
+
+export interface RecentPostsContext {
+  token: string;
+  integration: { internalId: string; profile: string };
+}
+
+export interface RecentPost {
+  /** The platform's media/post id — becomes social_posts.release_id. */
+  id: string;
+  permalink: string;
+  /** Unix seconds. */
+  publishedAt: number;
+  /** Caption / post text ('' when none). */
+  text: string;
 }
 
 export interface ThumbnailContext {

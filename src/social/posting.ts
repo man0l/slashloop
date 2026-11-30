@@ -8,6 +8,7 @@ import { createRegistry, getProvider } from './registry.js';
 import * as socialStore from './store.js';
 import type { GroupWriteResult } from './store.js';
 import { laneAndPrimary, parseStoredTags } from './rotation.js';
+import { routeLinks, type LinkRouteError } from './links.js';
 import { METRIC_KEYS } from './types.js';
 import type { MediaContent, MetricKey, ProviderId, SocialIntegrationRow, SocialPostRow } from './types.js';
 
@@ -277,9 +278,29 @@ export function scheduleVisible(owners: string[], groupId: string, publishDate: 
   return applyToOwners(owners, 'scheduled', (ownerId) => socialStore.scheduleGroup(ownerId, groupId, publishDate, target));
 }
 
-/** Mark a group (or one post) as posted by hand: the engine skips it. */
-export function markManualVisible(owners: string[], target: { groupId?: string; postId?: string }, releaseUrl: string | null) {
-  return applyToOwners(owners, 'marked', (ownerId) => socialStore.markGroupManual(ownerId, target, releaseUrl));
+export type MarkManualResult =
+  | { ok: true; processing: number; count: number; linked: Array<{ postId: string; provider: ProviderId; releaseUrl: string }> }
+  | ({ ok: false } & LinkRouteError);
+
+/** Mark a group (or one post) as posted by hand: the engine skips it. Each
+ *  link lands only on the post of its own platform (an Instagram link is
+ *  never the Threads post's link); a link no markable post can take is
+ *  rejected before anything is written. */
+export async function markManualVisible(owners: string[], target: { groupId?: string; postId?: string }, urls: string[]): Promise<MarkManualResult> {
+  let links = new Map<string, string>();
+  const providerOf = new Map<string, ProviderId>();
+  if (urls.length) {
+    const markable = (await Promise.all(owners.map((ownerId) => socialStore.listGroupRows(ownerId, target))))
+      .flat()
+      .filter((row) => socialStore.MANUAL_SOURCES.includes(row.state));
+    for (const row of markable) providerOf.set(row.id, row.provider);
+    const routed = routeLinks(markable, urls);
+    if (!routed.ok) return routed;
+    links = routed.links;
+  }
+  const { processing, count } = await applyToOwners(owners, 'marked', (ownerId) => socialStore.markGroupManual(ownerId, target, links));
+  const linked = processing > 0 || count === 0 ? [] : [...links].map(([postId, releaseUrl]) => ({ postId, provider: providerOf.get(postId)!, releaseUrl }));
+  return { ok: true, processing, count, linked };
 }
 
 /** PROCESSING rows survive; `processing` > 0 means some rows stayed. */
