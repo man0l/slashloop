@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // MCP Tools: social post scheduler — list_social_accounts, upload_social_media,
 // create_social_post, list_social_posts, get_social_stats, reschedule_social_post,
-// delete_social_post, plus the lane/rotation planner: tag_social_account,
+// mark_social_post_manual, delete_social_post, plus the lane/rotation planner: tag_social_account,
 // set_rotation, plan_rotation.
 //
 // The same scheduler the web calendar drives (src/social/*), called in-process:
@@ -35,6 +35,7 @@ import {
   createPost,
   deleteVisible,
   listCalendar,
+  markManualVisible,
   rescheduleVisible,
   scheduleVisible,
   visibleIntegrations,
@@ -60,6 +61,7 @@ export interface SocialToolDeps {
   reschedule: typeof rescheduleVisible;
   schedule: typeof scheduleVisible;
   deleteGroup: typeof deleteVisible;
+  markManual: typeof markManualVisible;
   setThumbnail: (owners: string[], target: ThumbnailTarget, thumbnailUrl: string) => ReturnType<typeof setPostThumbnail>;
   /** Owner ids whose accounts the caller may tag: themselves + teammates of workspaces they own. */
   managedOwners: (userId: string) => Promise<string[]>;
@@ -86,6 +88,7 @@ export const defaultSocialDeps: SocialToolDeps = {
   reschedule: rescheduleVisible,
   schedule: scheduleVisible,
   deleteGroup: deleteVisible,
+  markManual: markManualVisible,
   // Lazy: api/social.ts owns the env → SocialConfig mapping and pulls in the HTTP auth stack.
   setThumbnail: async (owners, target, thumbnailUrl) => {
     const { socialConfigFromEnv } = await import('../../api/social.js');
@@ -109,7 +112,7 @@ const text = (payload: unknown, isError = false): ToolResult => ({
 /** Unindented JSON for list payloads that grow with the calendar. */
 const compact = (payload: unknown): ToolResult => ({ content: [{ type: 'text' as const, text: JSON.stringify(payload) }] });
 
-const GROUP_STATES = ['draft', 'queued', 'processing', 'published', 'error', 'scrubbing'] as const;
+const GROUP_STATES = ['draft', 'queued', 'processing', 'published', 'error', 'scrubbing', 'posted_manually'] as const;
 const LIST_DEFAULT_LIMIT = 50;
 const LIST_MAX_LIMIT = 200;
 
@@ -471,7 +474,9 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
       + 'Target accounts with exactly one of: integrationIds (from list_social_accounts) or `lane` (a lane name; expands to every active account in that lane, '
       + 'errors lane_not_found / lane_unhealthy when the lane\'s primary needs a reconnect — it never falls through to another lane); media is an ordered list of {type: image|video, url} with public URLs (see upload_social_media). '
       + 'publishAt is ISO 8601 with an offset (e.g. 2026-11-03T15:00:00Z). Platforms that reject the post (e.g. too many slides) are skipped and reported in `skipped`; '
-      + 'the post is still created for the rest. Free; no credits charged.',
+      + 'the post is still created for the rest. '
+      + 'manual=true schedules a post the USER publishes by hand: the auto-poster never posts it, it shows on the calendar at publishAt with state posted_manually '
+      + '(publishAt required, may be in the past to log a post already made; no platform checks, no metadata scrub). Free; no credits charged.',
     {
       integrationIds: z.array(z.string()).min(1).max(20).optional().describe('Account ids from list_social_accounts. Pass this or `lane`, not both.'),
       lane: z.string().min(1).optional().describe('Lane name (e.g. "alice"): posts to every active account tagged lane:<name>. Pass this or integrationIds, not both.'),
@@ -488,13 +493,14 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
         .describe('Ordered media (slideshow images, or a single video).'),
       publishAt: z.string().optional().describe('ISO 8601 time with offset. Omit to save a draft.'),
       stripMetadata: z.boolean().optional().describe('Re-capture the media before publishing so no source fingerprint/metadata survives.'),
+      manual: z.boolean().optional().describe('true = the user posts it manually; the scheduler only tracks it (state posted_manually). Requires publishAt.'),
       settings: z
         .record(z.string(), z.record(z.string(), z.unknown()))
         .optional()
         .describe('Per-account provider settings keyed by integration id (e.g. TikTok privacy, Pinterest board, Instagram thumbOffsetMs = Reel cover frame in ms when no thumbnail is set; default 1000).'),
     },
     { readOnlyHint: false },
-    ({ integrationIds, lane, content, media, publishAt, stripMetadata, settings }) => withCaller(async ({ userId, email }) => {
+    ({ integrationIds, lane, content, media, publishAt, stripMetadata, manual, settings }) => withCaller(async ({ userId, email }) => {
       if ((integrationIds?.length ? 1 : 0) + (lane !== undefined ? 1 : 0) !== 1) {
         return text({ error: 'invalid_target', message: 'Pass exactly one of integrationIds or lane.' }, true);
       }
@@ -523,9 +529,13 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
           .sort((a, b) => Number(laneAndPrimary(parseStoredTags(b.tags)).primary) - Number(laneAndPrimary(parseStoredTags(a.tags)).primary))
           .map((r) => r.id);
       }
+      if (manual && publishAt === undefined) {
+        return text({ error: 'manual_needs_publish_date', message: createErrorMessage('manual_needs_publish_date') }, true);
+      }
       let publishDate: number | undefined;
       if (publishAt !== undefined) {
-        const parsed = parseInstant(publishAt, d.now(), { allowPast: false });
+        // A manual post never publishes, so a past time just logs one already made.
+        const parsed = parseInstant(publishAt, d.now(), { allowPast: Boolean(manual) });
         if (!parsed.ok) return text({ error: parsed.error, message: parsed.message }, true);
         publishDate = parsed.seconds;
       }
@@ -536,6 +546,7 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
         publishDate,
         draft: publishDate === undefined,
         stripMetadata,
+        manual,
         settings,
       });
       if (!result.ok) {
@@ -544,13 +555,15 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
       return text({
         groupId: result.groupId,
         ...(laneName !== null ? { lane: laneName, integrationIds: targetIds } : {}),
-        state: result.draft ? 'draft' : 'scheduled',
+        state: result.draft ? 'draft' : result.manual ? 'posted_manually' : 'scheduled',
         publishAt: iso(result.publishDate),
         accounts: result.posts,
         skipped: result.skipped,
         message: result.draft
           ? 'Saved as a draft. Nothing will publish until it is scheduled (reschedule_social_post with schedule=true).'
-          : `Scheduled for ${iso(result.publishDate)}.`,
+          : result.manual
+            ? `Tracked for ${iso(result.publishDate)} as posted manually. The scheduler will not publish it.`
+            : `Scheduled for ${iso(result.publishDate)}.`,
       });
     }),
   );
@@ -590,7 +603,7 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
   server.tool(
     'list_social_posts',
     'List scheduled and published social posts in a time range, plus all drafts. from/to are ISO 8601 with an offset; default is now → 30 days ahead. '
-      + 'Each post group has a groupId (use for reschedule/delete), aggregate state (draft, queued, processing, published, error, scrubbing), '
+      + 'Each post group has a groupId (use for reschedule/delete), aggregate state (draft, queued, processing, published, error, scrubbing, posted_manually), '
       + 'publishAt, caption, media and one entry per account with its own state, releaseUrl and error. Includes teammates\' posts shared through a workspace. '
       + `Returns at most \`limit\` groups per list (default ${LIST_DEFAULT_LIMIT}), earliest first; when more match, \`truncated\` gives the omitted count and \`nextFrom\` `
       + '(pass it as `from` to read the next page). Narrow with `state` and `lane` instead of paging when you can. Free.',
@@ -715,6 +728,32 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
     }),
   );
 
+  // ---- mark_social_post_manual ----
+  server.tool(
+    'mark_social_post_manual',
+    'Mark a draft, queued, scrubbing or errored post as POSTED MANUALLY: the scheduler will not publish it, and it shows with state posted_manually '
+      + '(e.g. the user posts it from the phone, or posted it by hand after an error). An undated draft takes the current time. '
+      + 'Pass groupId for every post in the group, or postId for one post; releaseUrl optionally records where it went live (call again to add it later). '
+      + 'Already-published posts are not touched. Returns error "processing" while a post in the group is publishing right now. Free.',
+    {
+      groupId: z.string().min(1).optional().describe('groupId from list_social_posts — marks every post in the group.'),
+      postId: z.string().min(1).optional().describe('A single post id (posts[].id from list_social_posts) instead of the whole group.'),
+      releaseUrl: z.string().url().optional().describe('Public URL of the manually published post.'),
+    },
+    { readOnlyHint: false },
+    ({ groupId, postId, releaseUrl }) => withCaller(async ({ userId, email }) => {
+      if (!groupId && !postId) return text({ error: 'missing_target', message: 'Pass groupId or postId.' }, true);
+      if (releaseUrl && !/^https?:\/\//i.test(releaseUrl)) return text({ error: 'invalid_release_url', message: 'releaseUrl must be an http(s) URL.' }, true);
+      const owners = await d.resolveOwners(userId, email);
+      const result = await d.markManual(owners, postId ? { postId } : { groupId }, releaseUrl ?? null);
+      if (result.processing > 0) return text({ error: 'processing', message: PROCESSING_MESSAGE, ...(postId ? { postId } : { groupId }) }, true);
+      if (result.count === 0) {
+        return text({ error: 'not_found', message: 'Nothing to mark: unknown id, or every post is already published.', ...(postId ? { postId } : { groupId }) }, true);
+      }
+      return text({ ...(postId ? { postId } : { groupId }), state: 'posted_manually', marked: result.count, ...(releaseUrl ? { releaseUrl } : {}) });
+    }),
+  );
+
   // ---- delete_social_post ----
   server.tool(
     'delete_social_post',
@@ -746,6 +785,7 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
 
 function createErrorMessage(error: string): string {
   switch (error) {
+    case 'manual_needs_publish_date': return 'A manual post needs publishAt (when it goes, or went, live); it cannot be a draft.';
     case 'no_integrations': return 'Pass at least one integrationId from list_social_accounts, or a lane name.';
     case 'missing_content': return 'content (the caption) is required.';
     case 'invalid_publish_date': return 'publishAt could not be read as a time.';

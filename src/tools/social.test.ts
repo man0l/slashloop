@@ -87,7 +87,7 @@ describe('registration', () => {
     const client = new Client({ name: 'c', version: '0' });
     await Promise.all([server.connect(a), client.connect(b)]);
     const names = (await client.listTools()).tools.map((t) => t.name);
-    for (const n of ['list_social_accounts', 'upload_social_media', 'create_social_post', 'list_social_posts', 'get_social_stats', 'reschedule_social_post', 'delete_social_post', 'set_social_post_thumbnail', 'tag_social_account', 'set_pinterest_default_board', 'set_rotation', 'plan_rotation']) {
+    for (const n of ['list_social_accounts', 'upload_social_media', 'create_social_post', 'list_social_posts', 'get_social_stats', 'reschedule_social_post', 'delete_social_post', 'mark_social_post_manual', 'set_social_post_thumbnail', 'tag_social_account', 'set_pinterest_default_board', 'set_rotation', 'plan_rotation']) {
       expect(names).toContain(n);
     }
     const create = (await client.listTools()).tools.find((t) => t.name === 'create_social_post')!;
@@ -419,6 +419,76 @@ describe('reschedule_social_post', () => {
     const groupId = await createDraft();
     expect((await call('reschedule_social_post', { groupId, publishAt: '2026-01-01T00:00:00Z' })).body.error).toBe('time_in_past');
     expect((await call('reschedule_social_post', { groupId: 'nope', publishAt: FUTURE })).body.error).toBe('not_found');
+  });
+});
+
+describe('posted manually (SLA-1787)', () => {
+  const claimDue = () =>
+    db.query("UPDATE social_posts SET state = 'PROCESSING' WHERE state = 'QUEUE' AND publish_date <= ? RETURNING id").all(FUTURE_S + 86_400);
+
+  test('manual=true creates MANUAL rows the engine claim never picks up', async () => {
+    const { isError, body } = await call('create_social_post', { integrationIds: ['tt-a', 'ig-a'], content: 'by hand', media: [IMG], publishAt: FUTURE, manual: true });
+    expect(isError).toBe(false);
+    expect(body).toMatchObject({ state: 'posted_manually', accounts: 2 });
+    expect(claimDue()).toEqual([]);
+    expect(rowsOf(body.groupId).map((r) => r.state)).toEqual(['MANUAL', 'MANUAL']);
+    const listed = await call('list_social_posts', { from: '2026-11-03T00:00:00Z', state: ['posted_manually'] });
+    expect(listed.body.posts.map((g: { groupId: string; state: string }) => [g.groupId, g.state])).toEqual([[body.groupId, 'posted_manually']]);
+  });
+
+  test('manual skips platform checks, accepts a past time, and needs publishAt', async () => {
+    // A text-only TikTok post fails the platform check when scheduled; a manual one is only tracked.
+    const past = await call('create_social_post', { integrationIds: ['tt-a'], content: 'already up', publishAt: '2026-10-30T12:00:00Z', manual: true });
+    expect(past.isError).toBe(false);
+    expect(past.body.skipped).toEqual([]);
+    const noDate = await call('create_social_post', { integrationIds: ['tt-a'], content: 'x', manual: true });
+    expect(noDate.isError).toBe(true);
+    expect(noDate.body.error).toBe('manual_needs_publish_date');
+  });
+
+  test('mark_social_post_manual stops a queued group from publishing and records the URL', async () => {
+    const groupId = (await call('create_social_post', { integrationIds: ['tt-a', 'ig-a'], content: 'q', media: [IMG], publishAt: FUTURE })).body.groupId;
+    const { isError, body } = await call('mark_social_post_manual', { groupId, releaseUrl: 'https://www.tiktok.com/@a/video/1' });
+    expect(isError).toBe(false);
+    expect(body).toMatchObject({ groupId, marked: 2, state: 'posted_manually' });
+    expect(claimDue()).toEqual([]);
+    const listed = await call('list_social_posts', { from: '2026-11-03T00:00:00Z' });
+    const group = listed.body.posts.find((g: { groupId: string }) => g.groupId === groupId);
+    expect(group.state).toBe('posted_manually');
+    expect(group.posts.every((p: { state: string; releaseUrl: string }) => p.state === 'MANUAL' && p.releaseUrl === 'https://www.tiktok.com/@a/video/1')).toBe(true);
+  });
+
+  test('postId marks one platform; an undated draft takes now as its date', async () => {
+    const groupId = await createDraft('alice', ['tt-a', 'ig-a']);
+    const [first] = db.query('SELECT id FROM social_posts WHERE group_id = ? ORDER BY id').all(groupId) as Array<{ id: string }>;
+    const { body } = await call('mark_social_post_manual', { postId: first!.id });
+    expect(body.marked).toBe(1);
+    const states = db.query('SELECT state, publish_date FROM social_posts WHERE group_id = ? ORDER BY id').all(groupId) as Array<{ state: string; publish_date: number }>;
+    expect(states[0]!.state).toBe('MANUAL');
+    expect(states[0]!.publish_date).toBeGreaterThan(0);
+    expect(states[1]).toEqual({ state: 'DRAFT', publish_date: 0 });
+  });
+
+  test('PROCESSING blocks the mark; published rows and other owners are not_found', async () => {
+    const groupId = (await call('create_social_post', { integrationIds: ['tt-a', 'ig-a'], content: 'q', media: [IMG], publishAt: FUTURE })).body.groupId;
+    db.run("UPDATE social_posts SET state = 'PROCESSING' WHERE group_id = ? AND provider = 'tiktok'", [groupId]);
+    expect((await call('mark_social_post_manual', { groupId })).body.error).toBe('processing');
+    expect(rowsOf(groupId).map((r) => r.state).sort()).toEqual(['PROCESSING', 'QUEUE']);
+
+    db.run("UPDATE social_posts SET state = 'PUBLISHED' WHERE group_id = ?", [groupId]);
+    expect((await call('mark_social_post_manual', { groupId })).body.error).toBe('not_found');
+
+    const draft = await createDraft('alice');
+    me = { userId: 'bob', email: null };
+    expect((await call('mark_social_post_manual', { groupId: draft })).body.error).toBe('not_found');
+    expect(rowsOf(draft)[0]!.state).toBe('DRAFT');
+  });
+
+  test('a manual group can still be rescheduled', async () => {
+    const groupId = (await call('create_social_post', { integrationIds: ['tt-a'], content: 'q', publishAt: FUTURE, manual: true })).body.groupId;
+    const { body } = await call('reschedule_social_post', { groupId, publishAt: LATER });
+    expect(body.updated).toBe(1);
+    expect(rowsOf(groupId)).toEqual([{ owner_id: 'alice', state: 'MANUAL', publish_date: Date.parse(LATER) / 1000 }]);
   });
 });
 

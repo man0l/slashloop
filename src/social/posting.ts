@@ -19,8 +19,9 @@ export interface CalendarGroup {
   content: string;
   media: MediaContent[];
   /** Aggregate state for chip coloring: any PROCESSING wins, then ERROR,
-   *  then queued-until, then fully PUBLISHED; DRAFT groups report 'draft'. */
-  state: 'queued' | 'processing' | 'published' | 'error' | 'draft' | 'scrubbing';
+   *  then queued-until, then fully PUBLISHED; DRAFT groups report 'draft' and
+   *  all-MANUAL groups (the user posts them by hand) 'posted_manually'. */
+  state: 'queued' | 'processing' | 'published' | 'error' | 'draft' | 'scrubbing' | 'posted_manually';
   posts: Array<{
     id: string;
     provider: ProviderId;
@@ -98,9 +99,11 @@ export function groupRows(rows: SocialPostRow[]): CalendarGroup[] {
   for (const group of byGroup.values()) {
     if (group.posts.every((p) => p.state === 'DRAFT')) group.state = 'draft';
     else if (group.posts.every((p) => p.state === 'SCRUB')) group.state = 'scrubbing';
+    else if (group.posts.every((p) => p.state === 'MANUAL')) group.state = 'posted_manually';
     else if (group.posts.some((p) => p.state === 'PROCESSING')) group.state = 'processing';
     else if (group.posts.some((p) => p.state === 'ERROR')) group.state = 'error';
-    else if (group.posts.every((p) => p.state === 'PUBLISHED')) group.state = 'published';
+    // A group posted partly by the engine, partly by hand, is out everywhere.
+    else if (group.posts.every((p) => p.state === 'PUBLISHED' || p.state === 'MANUAL')) group.state = 'published';
   }
   return [...byGroup.values()];
 }
@@ -155,11 +158,16 @@ export interface CreatePostInput {
   draft?: boolean;
   /** Re-capture every media item (fresh bytes, no source fingerprint). */
   stripMetadata?: boolean;
+  /** The user posts it by hand: rows land as MANUAL and the engine never
+   *  publishes them. Needs a publishDate; skips the platform validity checks
+   *  and the scrub (nothing is uploaded) and accepts accounts that need a
+   *  reconnect (no token is used). */
+  manual?: boolean;
   settings?: Record<string, Record<string, unknown>>;
 }
 
 export type CreatePostResult =
-  | { ok: true; groupId: string; posts: number; publishDate: number; draft: boolean; skipped: Array<{ provider: string; message: string }> }
+  | { ok: true; groupId: string; posts: number; publishDate: number; draft: boolean; manual: boolean; skipped: Array<{ provider: string; message: string }> }
   | { ok: false; status: 400 | 422; error: string; skipped?: Array<{ provider: string; message: string }> };
 
 /** A Pinterest post that names no board lands on the account's default board (when one is set). */
@@ -183,10 +191,12 @@ export async function createPost(
   if (!integrationIds.length) return { ok: false, status: 400, error: 'no_integrations' };
   if (typeof body.content !== 'string' || !body.content.trim()) return { ok: false, status: 400, error: 'missing_content' };
   const asDraft = Boolean(body.draft);
+  const manual = Boolean(body.manual);
+  if (manual && asDraft) return { ok: false, status: 400, error: 'manual_needs_publish_date' };
   const publishDate = asDraft && !Number.isFinite(Number(body.publishDate)) ? 0 : Math.floor(Number(body.publishDate));
   if (!Number.isFinite(publishDate)) return { ok: false, status: 400, error: 'invalid_publish_date' };
 
-  const stripMetadata = Boolean(body.stripMetadata);
+  const stripMetadata = Boolean(body.stripMetadata) && !manual;
   const media: MediaContent[] = [];
   for (const item of body.media ?? []) {
     if (!item?.url || typeof item.url !== 'string') continue;
@@ -201,7 +211,7 @@ export async function createPost(
     });
   }
 
-  const integrations = await visibleIntegrations(await resolveOwners(), true);
+  const integrations = await visibleIntegrations(await resolveOwners(), !manual);
   const selected = integrations.filter((i) => integrationIds.includes(i.id));
   if (!selected.length) return { ok: false, status: 400, error: 'no_valid_integrations' };
 
@@ -211,7 +221,7 @@ export async function createPost(
   const skipped: Array<{ provider: string; message: string }> = [];
   for (const integration of selected) {
     const settings = withDefaultBoard(integration, settingsByIntegration[integration.id] ?? {});
-    const validity = getProvider(registry, integration.provider).checkValidity({ message: body.content, settings, media });
+    const validity = manual ? true : getProvider(registry, integration.provider).checkValidity({ message: body.content, settings, media });
     if (validity === true) valid.push(integration);
     else skipped.push({ provider: integration.provider, message: validity });
   }
@@ -228,11 +238,11 @@ export async function createPost(
       content: body.content!.trim(),
       settings: withDefaultBoard(integration, settingsByIntegration[integration.id] ?? {}),
       media,
-      state: asDraft ? ('DRAFT' as const) : media.some((m) => m.scrub) ? ('SCRUB' as const) : ('QUEUE' as const),
+      state: asDraft ? ('DRAFT' as const) : manual ? ('MANUAL' as const) : media.some((m) => m.scrub) ? ('SCRUB' as const) : ('QUEUE' as const),
     })),
   );
 
-  return { ok: true, groupId, posts: valid.length, publishDate, draft: asDraft, skipped };
+  return { ok: true, groupId, posts: valid.length, publishDate, draft: asDraft, manual, skipped };
 }
 
 // ── reschedule / delete ─────────────────────────────────────────────────────
@@ -265,6 +275,11 @@ export function rescheduleVisible(owners: string[], groupId: string, publishDate
 /** DRAFT → QUEUE (or SCRUB) with a date. */
 export function scheduleVisible(owners: string[], groupId: string, publishDate: number, target: 'QUEUE' | 'SCRUB' = 'QUEUE') {
   return applyToOwners(owners, 'scheduled', (ownerId) => socialStore.scheduleGroup(ownerId, groupId, publishDate, target));
+}
+
+/** Mark a group (or one post) as posted by hand: the engine skips it. */
+export function markManualVisible(owners: string[], target: { groupId?: string; postId?: string }, releaseUrl: string | null) {
+  return applyToOwners(owners, 'marked', (ownerId) => socialStore.markGroupManual(ownerId, target, releaseUrl));
 }
 
 /** PROCESSING rows survive; `processing` > 0 means some rows stayed. */

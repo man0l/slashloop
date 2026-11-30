@@ -237,8 +237,9 @@ export interface CreatePostInput {
   settings: Record<string, unknown>;
   media: Array<{ type: 'image' | 'video'; url: string; alt?: string; thumbnail?: string }>;
   /** 'DRAFT' rows carry publishDate 0 until scheduled; 'SCRUB' rows wait for
-   *  the engine's metadata-scrub phase before the QUEUE claim picks them. */
-  state?: 'QUEUE' | 'DRAFT' | 'SCRUB';
+   *  the engine's metadata-scrub phase before the QUEUE claim picks them;
+   *  'MANUAL' rows are never claimed (the user posts them). */
+  state?: 'QUEUE' | 'DRAFT' | 'SCRUB' | 'MANUAL';
 }
 
 export async function createPostGroup(inputs: CreatePostInput[]): Promise<void> {
@@ -351,7 +352,8 @@ export async function listGroupRows(ownerId: string, target: { groupId?: string;
 /** Reschedule a whole group. A group with any PROCESSING row is left entirely
  *  untouched (409 upstream): that row is mid-upload and moving it would desync
  *  the engine, and a partial move would hand the retry a half-moved group.
- *  DRAFT groups reschedule too (they keep their DRAFT state until explicitly scheduled).
+ *  DRAFT groups reschedule too (they keep their DRAFT state until explicitly scheduled),
+ *  and so do MANUAL ones (a date the user plans to post by hand).
  *  The result is READ BACK in a second round trip after the write commits —
  *  never inferred from SELECT changes(), which is connection-scoped and can
  *  report a previous request's count. `mismatched` > 0 means rows that should
@@ -364,7 +366,7 @@ export async function rescheduleGroup(ownerId: string, groupId: string, publishD
     },
     {
       sql: `UPDATE social_posts SET publish_date = ?3, updated_at = ?4
-            WHERE group_id = ?1 AND owner_id = ?2 AND state IN ('QUEUE', 'ERROR', 'DRAFT')
+            WHERE group_id = ?1 AND owner_id = ?2 AND state IN ('QUEUE', 'ERROR', 'DRAFT', 'MANUAL')
               AND NOT EXISTS (SELECT 1 FROM social_posts p WHERE p.group_id = ?1 AND p.owner_id = ?2 AND p.state = 'PROCESSING')`,
       params: [groupId, ownerId, publishDate, nowSeconds()],
     },
@@ -372,7 +374,7 @@ export async function rescheduleGroup(ownerId: string, groupId: string, publishD
   const processing = Number((results[0]?.[0] as { n?: number } | undefined)?.n ?? 0);
   if (processing > 0) return { rescheduled: 0, processing, mismatched: 0, publishDates: [] };
   const stored = await readGroupDates(ownerId, groupId);
-  const movable = stored.filter((r) => r.state === 'QUEUE' || r.state === 'ERROR' || r.state === 'DRAFT');
+  const movable = stored.filter((r) => r.state === 'QUEUE' || r.state === 'ERROR' || r.state === 'DRAFT' || r.state === 'MANUAL');
   const rescheduled = movable.filter((r) => r.publish_date === publishDate).length;
   return { rescheduled, processing, mismatched: movable.length - rescheduled, publishDates: uniqueDates(movable) };
 }
@@ -412,7 +414,7 @@ export async function updateGroupContent(
     },
     {
       sql: `UPDATE social_posts SET content = ?3, media = ?4, updated_at = ?5
-            WHERE group_id = ?1 AND owner_id = ?2 AND state IN ('QUEUE', 'ERROR', 'DRAFT')`,
+            WHERE group_id = ?1 AND owner_id = ?2 AND state IN ('QUEUE', 'ERROR', 'DRAFT', 'MANUAL')`,
       params: [groupId, ownerId, content, JSON.stringify(media), nowSeconds()],
     },
     { sql: 'SELECT changes() AS n', params: [] },
@@ -457,6 +459,49 @@ export async function scheduleGroup(ownerId: string, groupId: string, publishDat
   // A row still DRAFT after the write means the promotion was lost.
   const mismatched = stored.filter((r) => r.state === 'DRAFT').length;
   return { scheduled: promoted.length, processing, mismatched, publishDates: uniqueDates(promoted) };
+}
+
+/** States a "posted manually" mark may replace: anything the engine has not
+ *  started (PROCESSING) or finished (PUBLISHED). MANUAL itself is included so
+ *  a release URL can be added after the fact. */
+const MANUAL_SOURCE_STATES = "('QUEUE', 'ERROR', 'DRAFT', 'SCRUB', 'MANUAL')";
+
+/** The user posts (or posted) these rows by hand: → MANUAL, so the engine
+ *  never claims them. Undated drafts take `now` as their date so they land on
+ *  the calendar. Scoped to one post when `postId`, else the whole group; a
+ *  group with a PROCESSING row is left untouched (409 upstream), same as
+ *  reschedule. `marked` is the set selected inside the same atomic batch. */
+export async function markGroupManual(
+  ownerId: string,
+  target: { groupId?: string; postId?: string },
+  releaseUrl: string | null,
+): Promise<{ marked: number; processing: number }> {
+  const now = nowSeconds();
+  const scope = target.postId ? 'id = ?1' : 'group_id = ?1';
+  const key = target.postId ?? target.groupId ?? '';
+  const results = await rawBatch([
+    {
+      sql: target.postId
+        ? "SELECT COUNT(*) AS n FROM social_posts WHERE id = ?1 AND owner_id = ?2 AND state = 'PROCESSING'"
+        : "SELECT COUNT(*) AS n FROM social_posts WHERE group_id = ?1 AND owner_id = ?2 AND state = 'PROCESSING'",
+      params: [key, ownerId],
+    },
+    {
+      sql: `SELECT id FROM social_posts WHERE ${scope} AND owner_id = ?2 AND state IN ${MANUAL_SOURCE_STATES}
+              AND NOT EXISTS (SELECT 1 FROM social_posts p WHERE p.${scope} AND p.owner_id = ?2 AND p.state = 'PROCESSING')`,
+      params: [key, ownerId],
+    },
+    {
+      sql: `UPDATE social_posts
+            SET state = 'MANUAL', release_url = COALESCE(?3, release_url), error = NULL, pending_data = NULL,
+                publish_date = CASE WHEN publish_date = 0 THEN ?4 ELSE publish_date END, updated_at = ?4
+            WHERE ${scope} AND owner_id = ?2 AND state IN ${MANUAL_SOURCE_STATES}
+              AND NOT EXISTS (SELECT 1 FROM social_posts p WHERE p.${scope} AND p.owner_id = ?2 AND p.state = 'PROCESSING')`,
+      params: [key, ownerId, releaseUrl, now],
+    },
+  ]);
+  const processing = Number((results[0]?.[0] as { n?: number } | undefined)?.n ?? 0);
+  return { marked: processing > 0 ? 0 : (results[1] ?? []).length, processing };
 }
 
 export async function deleteGroup(ownerId: string, groupId: string): Promise<GroupWriteResult & { deleted: number }> {

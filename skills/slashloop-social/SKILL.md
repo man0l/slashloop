@@ -18,6 +18,10 @@ workspace-scoped. OAuth connecting happens in the web app, never over MCP.
    with the user first**.
 4. `list_social_posts`, `reschedule_social_post`, `delete_social_post` to review
    and change them.
+5. Posting by hand: `create_social_post({ …, publishAt, manual: true })` tracks a
+   post the user publishes themselves (the scheduler never posts it; state
+   `posted_manually`). `mark_social_post_manual({ groupId | postId, releaseUrl? })`
+   switches an existing draft/queued/errored post to that state.
    `list_social_posts` returns at most `limit` groups (default 50); narrow it with
    `state` (e.g. `["queued"]`) and `lane`, or page with `truncated.nextFrom`.
 

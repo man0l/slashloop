@@ -199,7 +199,9 @@ export interface SocialPostRow {
   owner_id: string;
   integration_id: string;
   provider: ProviderId;
-  state: 'QUEUE' | 'PROCESSING' | 'PUBLISHED' | 'ERROR' | 'DRAFT' | 'SCRUB';
+  /** MANUAL = the user posts it themselves: the engine never claims it, the
+   *  calendar shows it at publish_date as "posted manually". */
+  state: 'QUEUE' | 'PROCESSING' | 'PUBLISHED' | 'ERROR' | 'DRAFT' | 'SCRUB' | 'MANUAL';
   publish_date: number;
   content: string;
   settings: string | null;
