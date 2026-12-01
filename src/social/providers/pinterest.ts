@@ -24,18 +24,7 @@
 import { BadBodyError, RefreshTokenError, isTransientError } from '../errors.js';
 import { assertPublicHttpUrl, providerFetch } from '../fetch.js';
 import { num } from '../metrics-util.js';
-import type {
-  AuthTokenDetails,
-  Destination,
-  MetricsContext,
-  PendingCheck,
-  PostDetails,
-  PostMetrics,
-  PostResponse,
-  ProviderPostContext,
-  SocialConfig,
-  SocialProvider,
-} from '../types.js';
+import type { AccountProfile, AuthTokenDetails, Destination, MetricsContext, PendingCheck, PostDetails, PostMetrics, PostResponse, ProviderPostContext, SocialConfig, SocialProvider } from '../types.js';
 
 const AUTH = 'https://www.pinterest.com/oauth/';
 const API = 'https://api.pinterest.com/v5';
@@ -293,6 +282,10 @@ export class PinterestProvider implements SocialProvider {
     const created = await this.api<{ id?: string | number; message?: string }>('POST', '/pins', token, body);
     if (!created.id) throw new BadBodyError(created.message || 'Pinterest did not create the pin');
     return { id: String(created.id) };
+  }
+
+  async fetchProfile(_cfg: SocialConfig, token: string): Promise<AccountProfile> {
+    return this.withUserInfo(token, undefined);
   }
 
   private async withUserInfo(accessToken: string, refreshToken: string | undefined, expiresIn?: number): Promise<AuthTokenDetails> {

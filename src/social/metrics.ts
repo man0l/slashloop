@@ -159,7 +159,7 @@ export async function withFreshToken<T>(
     if (!integration.refresh_token) throw new RefreshTokenError();
     try {
       const fresh = await provider.refreshToken(cfg, integration.refresh_token);
-      await store.updateIntegrationTokens(integration.id, fresh.accessToken, fresh.refreshToken, now + (fresh.expiresIn ?? 0));
+      await store.updateIntegrationTokens(integration.id, fresh.accessToken, fresh.refreshToken, now + (fresh.expiresIn ?? 0), fresh);
       // Later posts on the same account reuse the cached row.
       integration.token = fresh.accessToken;
       integration.token_expires_at = now + (fresh.expiresIn ?? 0);

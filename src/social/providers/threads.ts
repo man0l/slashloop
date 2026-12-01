@@ -11,20 +11,7 @@
 import { BadBodyError, RefreshTokenError, isTransientError } from '../errors.js';
 import { assertPublicHttpUrl, providerFetch } from '../fetch.js';
 import { metaTime, num } from '../metrics-util.js';
-import type {
-  AuthTokenDetails,
-  MetricsContext,
-  PendingCheck,
-  PostDetails,
-  PostMetrics,
-  PostResponse,
-  ProviderId,
-  ProviderPostContext,
-  RecentPost,
-  RecentPostsContext,
-  SocialConfig,
-  SocialProvider,
-} from '../types.js';
+import type { AccountProfile, AuthTokenDetails, MetricsContext, PendingCheck, PostDetails, PostMetrics, PostResponse, ProviderId, ProviderPostContext, RecentPost, RecentPostsContext, SocialConfig, SocialProvider } from '../types.js';
 
 const AUTH = 'https://www.threads.com/oauth/authorize';
 const TOKEN = 'https://graph.threads.net/oauth/access_token';
@@ -163,6 +150,10 @@ export class ThreadsProvider implements SocialProvider {
     }).then((r) => r.json() as Promise<Record<string, any>>);
     if (!long?.access_token) throw new BadBodyError(long?.error?.message || 'Threads long-lived token exchange failed');
     return this.withUserInfo(String(long.access_token), String(long.access_token), Number(long.expires_in) || undefined);
+  }
+
+  async fetchProfile(_cfg: SocialConfig, token: string): Promise<AccountProfile> {
+    return this.withUserInfo(token, token);
   }
 
   private async withUserInfo(accessToken: string, userToken: string, expiresIn?: number): Promise<AuthTokenDetails> {

@@ -352,6 +352,7 @@ async function handleProviderError(
         refreshed.accessToken,
         refreshed.refreshToken,
         ctx.limits.now + (refreshed.expiresIn ?? 0),
+        refreshed,
       );
       // Token replaced — the next tick retries the step with the new token.
       // Count the round trip: a platform that keeps answering 401 to a fresh
@@ -423,7 +424,7 @@ async function contextFor(
     try {
       const refreshed = await provider.refreshToken(cfg, integration.refresh_token);
       token = refreshed.accessToken;
-      await store.updateIntegrationTokens(integration.id, token, refreshed.refreshToken, now + (refreshed.expiresIn ?? 0));
+      await store.updateIntegrationTokens(integration.id, token, refreshed.refreshToken, now + (refreshed.expiresIn ?? 0), refreshed);
     } catch (err) {
       // Only a definite credential failure fails the post as "re-authenticate";
       // anything else (network, 5xx, subrequest cap) is retried on a later tick.
@@ -489,7 +490,7 @@ export async function socialRefreshScan(
     const provider = getProvider(registry, integration.provider);
     try {
       const refreshed = await provider.refreshToken(cfg, integration.refresh_token!);
-      await store.updateIntegrationTokens(integration.id, refreshed.accessToken, refreshed.refreshToken, now + (refreshed.expiresIn ?? 0));
+      await store.updateIntegrationTokens(integration.id, refreshed.accessToken, refreshed.refreshToken, now + (refreshed.expiresIn ?? 0), refreshed);
       report.refreshed++;
     } catch (err) {
       report.failed++;

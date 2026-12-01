@@ -30,19 +30,7 @@
 import { BadBodyError, ReconnectError, RefreshTokenError, TransientProviderError, isTransientError } from '../errors.js';
 import { assertPublicHttpUrl, providerFetch } from '../fetch.js';
 import { metaTime, num } from '../metrics-util.js';
-import type {
-  AuthTokenDetails,
-  MetricsContext,
-  PendingCheck,
-  PostDetails,
-  PostMetrics,
-  PostResponse,
-  ProviderPostContext,
-  RecentPost,
-  RecentPostsContext,
-  SocialConfig,
-  SocialProvider,
-} from '../types.js';
+import type { AccountProfile, AuthTokenDetails, MetricsContext, PendingCheck, PostDetails, PostMetrics, PostResponse, ProviderPostContext, RecentPost, RecentPostsContext, SocialConfig, SocialProvider } from '../types.js';
 
 const AUTH = 'https://www.instagram.com/oauth/authorize';
 const TOKEN = 'https://api.instagram.com/oauth/access_token';
@@ -355,6 +343,10 @@ export class InstagramProvider implements SocialProvider {
   /** Resolve the professional account behind the token. `user_id` is the
    *  Instagram professional account id that /media and /media_publish take;
    *  `id` is the app-scoped user id (fallback only). */
+  async fetchProfile(_cfg: SocialConfig, token: string): Promise<AccountProfile> {
+    return this.withUserInfo(token);
+  }
+
   private async withUserInfo(accessToken: string, expiresIn?: number): Promise<AuthTokenDetails> {
     const me = await this.graph<Record<string, any>>(`/me`, {
       access_token: accessToken,
