@@ -55,15 +55,19 @@ export interface Destination {
   name: string;
 }
 
-export interface AuthTokenDetails {
-  accessToken: string;
-  refreshToken?: string;
-  /** Seconds until expiry (platform-reported); the store converts to an epoch. */
-  expiresIn?: number;
+/** Who the token belongs to, as the platform reports it right now. */
+export interface AccountProfile {
   internalId: string;
   name: string;
   profile: string;
   picture?: string;
+}
+
+export interface AuthTokenDetails extends AccountProfile {
+  accessToken: string;
+  refreshToken?: string;
+  /** Seconds until expiry (platform-reported); the store converts to an epoch. */
+  expiresIn?: number;
 }
 
 /** Everything a provider method may need. `post` is the DB row reduced to
@@ -103,6 +107,9 @@ export interface SocialProvider {
   /** The account's latest posts, newest first — how a post the user made by
    *  hand is found (manual-lookup.ts). Absent = no lookup on this platform. */
   recentPosts?(ctx: RecentPostsContext): Promise<RecentPost[]>;
+  /** The account's current handle/name/avatar (the platform's /me) — how a
+   *  rename reaches the stored row between token refreshes (profile-sync.ts). */
+  fetchProfile?(cfg: SocialConfig, token: string): Promise<AccountProfile>;
 }
 
 export interface RecentPostsContext {
@@ -198,6 +205,8 @@ export interface SocialIntegrationRow {
   insights_status?: string | null;
   /** Pinterest: board a post lands on when its settings carry no boardId; NULL = none set. */
   default_board_id?: string | null;
+  /** Unix seconds of the last handle/name/avatar re-read from the platform; NULL = never. */
+  profile_synced_at?: number | null;
 }
 
 export interface SocialRotationRow {

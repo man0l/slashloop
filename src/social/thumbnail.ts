@@ -126,7 +126,7 @@ async function callWithFreshToken(
     if (!integration.refresh_token) throw new RefreshTokenError();
     try {
       const fresh = await provider.refreshToken(cfg, integration.refresh_token);
-      await store.updateIntegrationTokens(integration.id, fresh.accessToken, fresh.refreshToken, now + (fresh.expiresIn ?? 0));
+      await store.updateIntegrationTokens(integration.id, fresh.accessToken, fresh.refreshToken, now + (fresh.expiresIn ?? 0), fresh);
       integration.token = fresh.accessToken;
       refreshed = true;
     } catch (err) {

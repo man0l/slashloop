@@ -10,7 +10,7 @@
 
 import { BadBodyError, ReconnectError, RefreshTokenError } from '../errors.js';
 import { assertPublicHttpUrl, extractMessage, fetchMediaRange, fetchMediaSize, providerFetch } from '../fetch.js';
-import type { AuthTokenDetails, PendingCheck, PostDetails, PostResponse, ProviderId, ProviderPostContext, SocialConfig, SocialProvider } from '../types.js';
+import type { AccountProfile, AuthTokenDetails, PendingCheck, PostDetails, PostResponse, ProviderId, ProviderPostContext, SocialConfig, SocialProvider } from '../types.js';
 
 const API = 'https://open.tiktokapis.com/v2';
 
@@ -105,6 +105,10 @@ export class TikTokProvider implements SocialProvider {
       throw new BadBodyError(String(message));
     }
     return parsed as { access_token: string; refresh_token?: string; expires_in?: number; open_id?: string };
+  }
+
+  async fetchProfile(_cfg: SocialConfig, token: string): Promise<AccountProfile> {
+    return this.withUserInfo({ access_token: token });
   }
 
   private async withUserInfo(token: { access_token: string; refresh_token?: string; expires_in?: number; open_id?: string }): Promise<AuthTokenDetails> {

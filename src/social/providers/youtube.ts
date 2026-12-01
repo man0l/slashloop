@@ -13,22 +13,7 @@
 import { BadBodyError, isTransientError, PostGoneError } from '../errors.js';
 import { assertPublicHttpUrl, fetchMediaRange, fetchMediaSize, providerFetch } from '../fetch.js';
 import { num as count } from '../metrics-util.js';
-import type {
-  AuthTokenDetails,
-  MetricsContext,
-  PendingCheck,
-  PostDetails,
-  PostMetrics,
-  PostRetention,
-  PostResponse,
-  ProviderId,
-  ProviderPostContext,
-  RecentPost,
-  RecentPostsContext,
-  SocialConfig,
-  SocialProvider,
-  ThumbnailContext,
-} from '../types.js';
+import type { AccountProfile, AuthTokenDetails, MetricsContext, PendingCheck, PostDetails, PostMetrics, PostResponse, PostRetention, ProviderId, ProviderPostContext, RecentPost, RecentPostsContext, SocialConfig, SocialProvider, ThumbnailContext } from '../types.js';
 
 const OAUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN = 'https://oauth2.googleapis.com/token';
@@ -109,6 +94,10 @@ export class YouTubeProvider implements SocialProvider {
     const parsed = (await response.json()) as Record<string, any>;
     if (!parsed?.access_token) throw new BadBodyError(parsed?.error_description || parsed?.error || 'Google token exchange failed');
     return parsed as { access_token: string; refresh_token?: string; expires_in?: number };
+  }
+
+  async fetchProfile(_cfg: SocialConfig, token: string): Promise<AccountProfile> {
+    return this.withChannelInfo({ access_token: token });
   }
 
   private async withChannelInfo(token: { access_token: string; refresh_token?: string; expires_in?: number }, existingRefresh?: string): Promise<AuthTokenDetails> {

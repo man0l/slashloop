@@ -12,8 +12,11 @@
 //
 // The manual-post lookup (src/social/manual-lookup.ts) runs before the
 // metrics sync, so a post it finds gets its first counters in the same tick.
+//
+// Last, the profile sync (src/social/profile-sync.ts) re-reads a couple of
+// accounts' handle/name/avatar so a renamed account relabels itself.
 
-import { socialEngineTick, socialManualLookupTick, socialMetricsTick, socialRefreshScan } from '../../src/social/index.js';
+import { socialEngineTick, socialManualLookupTick, socialMetricsTick, socialProfileSyncTick, socialRefreshScan } from '../../src/social/index.js';
 import { socialConfigFromEnv } from '../social.js';
 import { corsHeaders } from '../../src/lib/cors.js';
 
@@ -76,12 +79,24 @@ async function runTick(request: Request): Promise<Response> {
     metrics = { due: 0, synced: 0, failed: 0, error: message };
   }
 
+  // Handle/name/avatar re-read. Same isolation as the scans above.
+  let profiles: { due: number; synced: number; renamed: number; failed: number; error?: string };
+  try {
+    profiles = await socialProfileSyncTick(socialConfigFromEnv(), { limit: url.searchParams.get('profiles') === '1' ? 25 : 2 });
+    if (profiles.due > 0) console.log(`[social] profiles: ${JSON.stringify(profiles)}`);
+  } catch (err) {
+    const message = (err as Error).message || 'profile sync failed';
+    console.error(`[social] profile sync failed: ${message}`);
+    profiles = { due: 0, synced: 0, renamed: 0, failed: 0, error: message };
+  }
+
   console.log(`[social] tick: ${JSON.stringify(report)}`);
-  return json(200, { ...report, refresh, lookup, metrics }, request);
+  return json(200, { ...report, refresh, lookup, metrics, profiles }, request);
 }
 
-/** GET /api/cron/social           → engine tick + bounded refresh scan
- *  GET /api/cron/social?refresh=1 → same, with a wider refresh scan */
+/** GET /api/cron/social            → engine tick + bounded refresh scan
+ *  GET /api/cron/social?refresh=1  → same, with a wider refresh scan
+ *  GET /api/cron/social?profiles=1 → same, with a wider profile sync */
 export async function GET(request: Request): Promise<Response> {
   return runTick(request);
 }

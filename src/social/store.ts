@@ -6,7 +6,7 @@
 
 import { rawBatch, type RawStatement } from '../store.js';
 import { METRIC_KEYS } from './types.js';
-import type { MetricKey, PostRetention, ProviderId, SocialIntegrationRow, SocialPostRow, SocialRotationRow } from './types.js';
+import type { AccountProfile, MetricKey, PostRetention, ProviderId, SocialIntegrationRow, SocialPostRow, SocialRotationRow } from './types.js';
 
 function rows<T>(result: unknown[][]): T[] {
   return (result[0] ?? []) as T[];
@@ -103,15 +103,83 @@ export async function upsertIntegration(input: {
   ]);
 }
 
-export async function updateIntegrationTokens(id: string, token: string, refreshToken: string | undefined, expiresAt: number | undefined): Promise<void> {
-  await rawBatch([
+/** `account` is who the refreshed token belongs to (every provider re-reads
+ *  /me on refresh) — stored too, so a renamed handle shows up (SLA-1816). */
+export async function updateIntegrationTokens(
+  id: string,
+  token: string,
+  refreshToken: string | undefined,
+  expiresAt: number | undefined,
+  account?: AccountProfile,
+): Promise<void> {
+  const now = nowSeconds();
+  const statements: RawStatement[] = [
     {
       sql: `UPDATE social_integrations
             SET token = ?2, refresh_token = COALESCE(?3, refresh_token), token_expires_at = ?4, refresh_needed = 0, error = NULL, updated_at = ?5
             WHERE id = ?1`,
-      params: [id, token, refreshToken ?? null, expiresAt ?? null, nowSeconds()],
+      params: [id, token, refreshToken ?? null, expiresAt ?? null, now],
     },
-  ]);
+  ];
+  const profile = account && profileStatement(id, account, now);
+  if (profile) statements.push(profile);
+  await rawBatch(statements);
+}
+
+/** Store a freshly read handle/name/avatar (when usable — see profileStatement)
+ *  and stamp the row synced either way. */
+export async function updateIntegrationProfile(id: string, account: AccountProfile, now = nowSeconds()): Promise<void> {
+  const profile = profileStatement(id, account, now);
+  await rawBatch([syncedStatement(id, now), ...(profile ? [profile] : [])]);
+}
+
+/** The profile read failed — still stamp it, so the sync moves on and retries next interval. */
+export async function markProfileSynced(id: string, now = nowSeconds()): Promise<void> {
+  await rawBatch([syncedStatement(id, now)]);
+}
+
+function syncedStatement(id: string, now: number): RawStatement {
+  return { sql: 'UPDATE social_integrations SET profile_synced_at = ?2 WHERE id = ?1', params: [id, now] };
+}
+
+/** Every provider falls back to the platform id as the handle (and a generic
+ *  name) when /me returns no profile — that says nothing about a rename, so it
+ *  never overwrites what is stored. internal_id must match: a token that now
+ *  resolves to another account must not relabel this one. */
+export function usableProfile(account: AccountProfile): boolean {
+  return Boolean(account.internalId && account.profile && account.profile !== account.internalId);
+}
+
+function profileStatement(id: string, account: AccountProfile, now: number): RawStatement | undefined {
+  if (!usableProfile(account)) return undefined;
+  return {
+    sql: `UPDATE social_integrations
+          SET profile = ?3, name = ?4, picture = COALESCE(?5, picture), profile_synced_at = ?6
+          WHERE id = ?1 AND internal_id = ?2`,
+    params: [id, account.internalId, account.profile, account.name, account.picture ?? null, now],
+  };
+}
+
+/** How often a healthy account's handle/name/avatar is re-read (profile-sync.ts). */
+export const PROFILE_SYNC_SECONDS = 6 * 3600;
+
+/** Accounts whose profile is due a re-read: never synced first, then oldest.
+ *  Skips tokens about to expire — the refresh scan renews those, and that
+ *  refresh stores the profile itself. */
+export async function integrationsDueForProfileSync(limit: number, now = nowSeconds()): Promise<SocialIntegrationRow[]> {
+  return rows<SocialIntegrationRow>(
+    await rawBatch([
+      {
+        sql: `SELECT * FROM social_integrations
+              WHERE refresh_needed = 0 AND disabled = 0
+                AND COALESCE(profile_synced_at, 0) < ?1 - ${PROFILE_SYNC_SECONDS}
+                AND (token_expires_at IS NULL OR token_expires_at > ?1 + 60)
+              ORDER BY COALESCE(profile_synced_at, 0)
+              LIMIT ?2`,
+        params: [now, limit],
+      },
+    ]),
+  );
 }
 
 export async function markIntegrationRefreshNeeded(id: string, error: string): Promise<void> {
