@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { readFileSync } from 'node:fs';
 import { setActiveClient } from '../store.js';
-import { metricsInterval, nextMetricsAt, socialMetricsTick } from './metrics.js';
+import { METRICS_WINDOW, metricsInterval, nextMetricsAt, socialMetricsTick } from './metrics.js';
 import { groupRows, listCalendar } from './posting.js';
-import { RefreshTokenError } from './errors.js';
+import { BadBodyError, PostGoneError, RefreshTokenError } from './errors.js';
 import { markPublished } from './store.js';
 import { YouTubeProvider } from './providers/youtube.js';
 import { TikTokProvider } from './providers/tiktok.js';
@@ -59,6 +59,9 @@ describe('metrics cadence', () => {
     expect(metricsInterval(60 * H)).toBe(24 * H);
     expect(metricsInterval(30 * 24 * H)).toBe(24 * H);
     expect(nextMetricsAt(NOW, NOW + 5 * H)).toBe(NOW + 5 * H + 600);
+    // Past the 30-day window the post is no longer synced (SLA-1810).
+    expect(nextMetricsAt(NOW, NOW + METRICS_WINDOW - 1)).toBe(NOW + METRICS_WINDOW - 1 + 24 * H);
+    expect(nextMetricsAt(NOW, NOW + METRICS_WINDOW)).toBeNull();
   });
 
   test('markPublished stamps published_at and schedules the first sync', async () => {
@@ -104,7 +107,7 @@ describe('socialMetricsTick', () => {
     const fetchMetrics = spyOn(YouTubeProvider.prototype, 'fetchMetrics').mockResolvedValue({ views: 1234, likes: 56, comments: 7 });
     try {
       const report = await socialMetricsTick({}, { nowSeconds: NOW, limit: 10 });
-      expect(report).toEqual({ due: 3, synced: 3, stale: 0, failed: 0 });
+      expect(report).toEqual({ due: 3, synced: 3, stale: 0, failed: 0, gone: 0 });
       expect(row('fresh')).toMatchObject({ views: 1234, likes: 56, comments: 7, shares: null, saves: null, metrics_synced_at: NOW, metrics_next_at: NOW + 600 });
       expect(row('mid').metrics_next_at).toBe(NOW + H);
       expect(row('old').metrics_next_at).toBe(NOW + 24 * H);
@@ -183,7 +186,7 @@ describe('socialMetricsTick', () => {
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const report = await socialMetricsTick({}, { nowSeconds: NOW });
-      expect(report).toEqual({ due: 2, synced: 1, stale: 0, failed: 1 });
+      expect(report).toEqual({ due: 2, synced: 1, stale: 0, failed: 1, gone: 0 });
       expect(refresh).toHaveBeenCalledTimes(1);
       expect(row('b').views).toBe(99);
       expect(row('a')).toMatchObject({ views: 10, metrics_error: 'quota exceeded', metrics_next_at: NOW + 600 });
@@ -206,7 +209,7 @@ describe('socialMetricsTick', () => {
     const info = spyOn(console, 'info').mockImplementation(() => {});
     try {
       const report = await socialMetricsTick({}, { nowSeconds: NOW });
-      expect(report).toEqual({ due: 3, synced: 2, stale: 1, failed: 0 });
+      expect(report).toEqual({ due: 3, synced: 2, stale: 1, failed: 0, gone: 0 });
       expect(row('drop')).toMatchObject({ views: 6, likes: 1, metrics_synced_at: 1, metrics_error: null, metrics_next_at: NOW + 600 });
       // Zero on a never-synced post is a real zero; other counters may still fall.
       expect(row('first')).toMatchObject({ views: 0, metrics_synced_at: NOW });
@@ -214,6 +217,78 @@ describe('socialMetricsTick', () => {
     } finally {
       fetchMetrics.mockRestore();
       info.mockRestore();
+    }
+  });
+});
+
+describe('deleted and old posts (SLA-1810)', () => {
+  // These tests jump the clock by hours/days; keep the token valid throughout.
+  beforeEach(() => db.run('UPDATE social_integrations SET token_expires_at = ?', [NOW + 1000 * 24 * H]));
+
+  test('a post past the 30-day window gets one last sync, then is never read again', async () => {
+    insertPublished('old', 'youtube', NOW - METRICS_WINDOW - H, NOW - 1);
+    insertPublished('young', 'youtube', NOW - 29 * 24 * H, NOW - 2);
+    const fetchMetrics = spyOn(YouTubeProvider.prototype, 'fetchMetrics').mockResolvedValue({ views: 50 });
+    try {
+      expect(await socialMetricsTick({}, { nowSeconds: NOW })).toEqual({ due: 2, synced: 2, stale: 0, failed: 0, gone: 0 });
+      expect(row('old')).toMatchObject({ views: 50, metrics_next_at: null });
+      expect(row('young').metrics_next_at).toBe(NOW + 24 * H);
+      expect((await socialMetricsTick({}, { nowSeconds: NOW + 400 * 24 * H })).due).toBe(1);
+      expect(fetchMetrics).toHaveBeenCalledTimes(3);
+    } finally {
+      fetchMetrics.mockRestore();
+    }
+  });
+
+  test('deleted on the platform: rechecked once an hour later, then frozen with the last counters', async () => {
+    insertPublished('del', 'youtube', NOW - 5 * 24 * H, NOW - 1);
+    db.run(`UPDATE social_posts SET views = 300, likes = 4, metrics_synced_at = 1 WHERE id = 'del'`);
+    const fetchMetrics = spyOn(YouTubeProvider.prototype, 'fetchMetrics').mockRejectedValue(new PostGoneError());
+    const info = spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      expect(await socialMetricsTick({}, { nowSeconds: NOW })).toEqual({ due: 1, synced: 0, stale: 0, failed: 0, gone: 1 });
+      expect(row('del')).toMatchObject({ views: 300, likes: 4, metrics_synced_at: 1, metrics_next_at: NOW + H, metrics_error: 'Not found on the platform' });
+
+      await socialMetricsTick({}, { nowSeconds: NOW + H });
+      expect(row('del')).toMatchObject({ views: 300, metrics_next_at: null });
+      expect(row('del').metrics_error).toStartWith('Deleted on the platform');
+      expect((await socialMetricsTick({}, { nowSeconds: NOW + 30 * 24 * H })).due).toBe(0);
+    } finally {
+      fetchMetrics.mockRestore();
+      info.mockRestore();
+    }
+  });
+
+  test('a post that comes back after one miss keeps syncing (mid-deletion or a lagging read)', async () => {
+    insertPublished('back', 'youtube', NOW - 5 * 24 * H, NOW - 1);
+    const fetchMetrics = spyOn(YouTubeProvider.prototype, 'fetchMetrics').mockRejectedValueOnce(new PostGoneError()).mockResolvedValue({ views: 10 });
+    const info = spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      await socialMetricsTick({}, { nowSeconds: NOW });
+      await socialMetricsTick({}, { nowSeconds: NOW + H });
+      expect(row('back')).toMatchObject({ views: 10, metrics_error: null, metrics_next_at: NOW + 25 * H });
+    } finally {
+      fetchMetrics.mockRestore();
+      info.mockRestore();
+    }
+  });
+
+  test('Meta "object does not exist" and Pinterest 404 count as deleted; other 400s do not', async () => {
+    const { isPostGone } = await import('./errors.js');
+    expect(isPostGone(new BadBodyError('x', 'HTTP 400 {"error":{"message":"Unsupported get request. Object with ID \'1\' does not exist","code":100,"error_subcode":33}}'))).toBe(true);
+    expect(isPostGone(new BadBodyError('x', 'HTTP 404 {"code":50,"message":"Pin not found."}'))).toBe(true);
+    expect(isPostGone(new BadBodyError('x', 'HTTP 400 {"error":{"code":100,"error_subcode":2207}}'))).toBe(false);
+    expect(isPostGone(new Error('HTTP 404'))).toBe(false);
+  });
+
+  test('YouTube: no item for the video is a PostGoneError', async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => Response.json({ items: [] })) as never;
+    try {
+      const ctx = { token: 't', releaseId: 'vid', releaseUrl: null, integration: { internalId: 'c', profile: '' }, publishedAt: NOW };
+      await expect(new YouTubeProvider().fetchMetrics(ctx)).rejects.toBeInstanceOf(PostGoneError);
+    } finally {
+      globalThis.fetch = realFetch;
     }
   });
 });

@@ -7,7 +7,12 @@
 // Cadence (decays with post age, anchored on published_at):
 //   first 12h      → every 10 minutes
 //   next 48h       → hourly
-//   after that     → daily
+//   after that     → daily, until METRICS_WINDOW after publishing
+//
+// Past the window the post gets one last sync and is never read again
+// (metrics_next_at = NULL): old posts' stats stay as last synced. A post the
+// platform reports deleted twice in a row (an hour apart, so a lagging replica
+// on a fresh upload cannot trip it) is frozen the same way (SLA-1810).
 //
 // A failed sync — or a stale read whose views went backwards — keeps the last
 // counters and retries on the normal cadence; a credential failure flags the
@@ -15,12 +20,18 @@
 
 import { createRegistry, getProvider } from './registry.js';
 import * as store from './store.js';
-import { isAuthFailure, isSubrequestLimit, RefreshTokenError } from './errors.js';
+import { isAuthFailure, isPostGone, isSubrequestLimit, RefreshTokenError } from './errors.js';
 import { METRIC_KEYS } from './types.js';
 import type { MetricKey, MetricsContext, PostMetrics, SocialConfig, SocialIntegrationRow, SocialPostRow, SocialProvider } from './types.js';
 
 const MINUTE = 60;
 const HOUR = 60 * MINUTE;
+
+/** Posts older than this (since publishing) are no longer synced. */
+export const METRICS_WINDOW = 30 * 24 * HOUR;
+/** metrics_error of a post the platform did not find once; a second miss freezes it. */
+const NOT_FOUND = 'Not found on the platform';
+const DELETED = 'Deleted on the platform — stats frozen at the last sync';
 
 /** Seconds until the next sync for a post `ageSeconds` after publishing. */
 export function metricsInterval(ageSeconds: number): number {
@@ -29,8 +40,10 @@ export function metricsInterval(ageSeconds: number): number {
   return 24 * HOUR;
 }
 
-export function nextMetricsAt(publishedAt: number, now: number): number {
-  return now + metricsInterval(Math.max(0, now - publishedAt));
+/** Next sync time, or null once the post is past METRICS_WINDOW. */
+export function nextMetricsAt(publishedAt: number, now: number): number | null {
+  const age = Math.max(0, now - publishedAt);
+  return age >= METRICS_WINDOW ? null : now + metricsInterval(age);
 }
 
 export interface MetricsTickOptions {
@@ -45,6 +58,8 @@ export interface MetricsReport {
   /** Fetched fine but views went backwards — last counters kept. */
   stale: number;
   failed: number;
+  /** The platform no longer has the post: first miss rechecked, second frozen. */
+  gone: number;
 }
 
 export async function socialMetricsTick(cfg: SocialConfig, options: MetricsTickOptions = {}): Promise<MetricsReport> {
@@ -52,7 +67,7 @@ export async function socialMetricsTick(cfg: SocialConfig, options: MetricsTickO
   const registry = createRegistry(cfg);
   const providers = [...registry.values()].filter((p) => typeof p.fetchMetrics === 'function').map((p) => p.identifier);
   const due = await store.postsDueForMetrics(providers, options.limit ?? 6, now);
-  const report: MetricsReport = { due: due.length, synced: 0, stale: 0, failed: 0 };
+  const report: MetricsReport = { due: due.length, synced: 0, stale: 0, failed: 0, gone: 0 };
   if (!due.length) return report;
 
   const integrations = new Map<string, SocialIntegrationRow | undefined>();
@@ -65,7 +80,7 @@ export async function socialMetricsTick(cfg: SocialConfig, options: MetricsTickO
     const integration = integrations.get(post.integration_id);
     if (!integration || integration.disabled || integration.refresh_needed) {
       // Nothing to call with — check back on the slow cadence.
-      updates.push({ id: post.id, error: 'Account disconnected', nextAt: now + 24 * HOUR });
+      updates.push({ id: post.id, error: 'Account disconnected', nextAt: nextAt === null ? null : now + 24 * HOUR });
       report.failed++;
       continue;
     }
@@ -90,6 +105,15 @@ export async function socialMetricsTick(cfg: SocialConfig, options: MetricsTickO
     } catch (err) {
       // Invocation fetch cap: every later call fails too — the rest stay due.
       if (isSubrequestLimit(err)) break;
+      if (isPostGone(err)) {
+        // Deleted (or mid-deletion): keep the last counters. Recheck once in
+        // an hour, then stop reading the post for good.
+        const confirmed = post.metrics_error?.startsWith(NOT_FOUND) ?? false;
+        console.info(`[social] metrics ${post.provider} post ${post.id}: not found on the platform${confirmed ? ', frozen' : ', rechecking in 1h'}`);
+        updates.push(confirmed ? { id: post.id, error: DELETED, nextAt: null } : { id: post.id, error: NOT_FOUND, nextAt: nextAt === null ? null : now + HOUR });
+        report.gone++;
+        continue;
+      }
       const message = (err as Error).message || 'metrics sync failed';
       console.warn(`[social] metrics ${post.provider} post ${post.id}: ${message}`);
       updates.push({ id: post.id, error: message, nextAt });

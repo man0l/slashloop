@@ -20,11 +20,23 @@ function addIntegration(id: string, owner: string, provider: string, tags: strin
   );
 }
 
-function addPost(id: string, integration: string, opts: { owner?: string; publishedAt?: string; state?: string; views?: number | null } = {}) {
+function addPost(
+  id: string,
+  integration: string,
+  opts: { owner?: string; publishedAt?: string; state?: string; views?: number | null; metricsNextAt?: number | null } = {},
+) {
   db.run(
-    `INSERT INTO social_posts (id, group_id, owner_id, integration_id, provider, state, publish_date, content, attempts, created_at, updated_at, published_at, views)
-     VALUES (?, 'g', ?, ?, 'youtube', ?, 0, 'x', 0, 0, 0, ?, ?)`,
-    [id, opts.owner ?? 'alice', integration, opts.state ?? 'PUBLISHED', opts.publishedAt ? epoch(opts.publishedAt) : null, opts.views ?? null],
+    `INSERT INTO social_posts (id, group_id, owner_id, integration_id, provider, state, publish_date, content, attempts, created_at, updated_at, published_at, views, metrics_next_at)
+     VALUES (?, 'g', ?, ?, 'youtube', ?, 0, 'x', 0, 0, 0, ?, ?, ?)`,
+    [
+      id,
+      opts.owner ?? 'alice',
+      integration,
+      opts.state ?? 'PUBLISHED',
+      opts.publishedAt ? epoch(opts.publishedAt) : null,
+      opts.views ?? null,
+      opts.metricsNextAt === undefined ? 1 : opts.metricsNextAt,
+    ],
   );
 }
 
@@ -267,6 +279,12 @@ describe('carryForwardMetrics', () => {
     snap('has-today', '2026-11-10', 5);
     addPost('errored', 'yt', { state: 'ERROR' });
     snap('errored', '2026-11-05', 5);
+    expect(await carryForwardMetrics(NOW)).toEqual({ carried: 0 });
+  });
+
+  test('skips posts the metrics sync stopped reading (old or deleted, SLA-1810)', async () => {
+    addPost('frozen', 'yt', { publishedAt: '2026-10-01T00:00:00Z', metricsNextAt: null });
+    snap('frozen', '2026-11-05', 5);
     expect(await carryForwardMetrics(NOW)).toEqual({ carried: 0 });
   });
 
