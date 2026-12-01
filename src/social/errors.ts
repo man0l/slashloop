@@ -48,6 +48,25 @@ export class TransientProviderError extends BadBodyError {
   }
 }
 
+/** The platform says the post no longer exists (deleted by the user, or
+ *  removed). The metrics sync stops reading it instead of retrying forever. */
+export class PostGoneError extends BadBodyError {
+  constructor(message = 'The post no longer exists on the platform', detail?: string) {
+    super(message, detail);
+    this.name = 'PostGoneError';
+  }
+}
+
+// Meta Graph (Instagram, Threads) answers a deleted object with code 100,
+// subcode 33 ("Object with ID … does not exist"); Pinterest with HTTP 404.
+const GONE_DETAIL = /^HTTP 404\b|"error_subcode"\s*:\s*33\b/;
+
+/** True when a metrics read failed because the post was deleted. */
+export function isPostGone(err: unknown): boolean {
+  if (err instanceof PostGoneError) return true;
+  return err instanceof BadBodyError && !(err instanceof TransientProviderError) && GONE_DETAIL.test(err.detail ?? '');
+}
+
 const TRANSIENT_MESSAGE = /too many subrequests|subrequest|network (connection|error)|fetch failed|timed? ?out|timeout|temporarily unavailable|ECONNRESET|ETIMEDOUT/i;
 
 /** True when an error carries no information about token validity. Guards

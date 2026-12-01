@@ -340,7 +340,9 @@ export async function getSocialStatsDay(owners: string[], day: string, accountFi
  * Daily cron: a published post whose latest snapshot is older than yesterday
  * (UTC) — no sync landed, e.g. the platform stopped reporting — gets that
  * snapshot copied to yesterday, so its row series stays continuous (the copy
- * gains 0). Bounded per tick; the next run takes the rest.
+ * gains 0). Bounded per tick; the next run takes the rest. Posts the metrics
+ * sync stopped reading (metrics_next_at NULL: past its window, or deleted on
+ * the platform) are skipped — they never sync again, so a gap gains nothing.
  */
 export async function carryForwardMetrics(nowMs: number = Date.now(), limit = CARRY_FORWARD_LIMIT): Promise<{ carried: number }> {
   const yesterday = msToDay(nowMs - DAY_MS);
@@ -351,7 +353,7 @@ export async function carryForwardMetrics(nowMs: number = Date.now(), limit = CA
             FROM social_posts p
             JOIN social_post_metrics_daily m ON m.post_id = p.id
               AND m.day = (SELECT MAX(day) FROM social_post_metrics_daily WHERE post_id = p.id)
-            WHERE p.state = 'PUBLISHED' AND m.day < ?1
+            WHERE p.state = 'PUBLISHED' AND p.metrics_next_at IS NOT NULL AND m.day < ?1
             LIMIT ?3
             ON CONFLICT(post_id, day) DO NOTHING`,
       params: [yesterday, Math.floor(nowMs / 1000), limit],

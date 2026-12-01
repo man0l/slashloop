@@ -10,7 +10,7 @@
 // video. Access tokens last ~1h, so the engine refreshes before posting
 // when token_expires_at is near.
 
-import { BadBodyError, isTransientError } from '../errors.js';
+import { BadBodyError, isTransientError, PostGoneError } from '../errors.js';
 import { assertPublicHttpUrl, fetchMediaRange, fetchMediaSize, providerFetch } from '../fetch.js';
 import { num as count } from '../metrics-util.js';
 import type {
@@ -205,7 +205,8 @@ export class YouTubeProvider implements SocialProvider {
       classify: this.classify,
     }).then((r) => r.json())) as Record<string, any>;
     const stats = res?.items?.[0]?.statistics;
-    if (!stats) throw new BadBodyError('YouTube returned no statistics for this video (deleted or private?)');
+    // The owner's token still sees private/unlisted videos, so no item = deleted.
+    if (!stats) throw new PostGoneError('YouTube returned no statistics for this video (deleted?)');
     // The Data API's favoriteCount is deprecated and always 0.
     const base: PostMetrics = { views: count(stats.viewCount), likes: count(stats.likeCount), comments: count(stats.commentCount) };
     // Retention needs yt-analytics.readonly; a channel connected before that
