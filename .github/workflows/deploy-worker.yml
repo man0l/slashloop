@@ -178,7 +178,9 @@ jobs:
           # ── variables (repo + production environment) ──
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           MEDIA_SIGNED_URL_TTL_SECONDS: ${{ vars.MEDIA_SIGNED_URL_TTL_SECONDS }}
-          OPENROUTER_VIDEO_MODEL: ${{ vars.OPENROUTER_VIDEO_MODEL }}
+          # Pinned in code (SLA-1798), not read from vars.OPENROUTER_VIDEO_MODEL:
+          # keep deploy-worker.yml and build-worker-image.yml in sync.
+          OPENROUTER_VIDEO_MODEL: google/gemini-3.5-flash-lite
           OPENROUTER_VIDEO_MODE: ${{ vars.OPENROUTER_VIDEO_MODE }}
           OPENROUTER_VIDEO_MAX_TOKENS: ${{ vars.OPENROUTER_VIDEO_MAX_TOKENS }}
           PROXY_TRAFFIC_CAP_GB: ${{ vars.PROXY_TRAFFIC_CAP_GB }}
