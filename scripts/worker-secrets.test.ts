@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { buildPayload } from './sync-worker-secrets.mjs';
+import { buildPayload, plainTextVarNames } from './sync-worker-secrets.mjs';
 import { pruneTargets } from './prune-worker-secrets.mjs';
 import {
   FREE_VAR_CAP,
@@ -134,6 +134,31 @@ describe('buildPayload', () => {
       expect.arrayContaining(['GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'SUPABASE_ANON_KEY', 'SCRAPER_PROXY_URL']),
     );
     expect(isPlaceholder('real-value')).toBe(false);
+  });
+
+  // SLA-1798: a dashboard plain_text var with a manifest name made
+  // `wrangler secret bulk` fail with code 10053 and blocked the deploy.
+  test('leaves names bound as plain_text on the Worker out of the payload', () => {
+    const { payload, keptText } = buildPayload(
+      { OPENROUTER_VIDEO_MODEL: 'google/gemini-3.5-flash-lite', SUPABASE_URL: 'https://real.supabase.co' },
+      ['OPENROUTER_VIDEO_MODEL'],
+    );
+    expect(payload).toEqual({ SUPABASE_URL: 'https://real.supabase.co' });
+    expect(keptText).toEqual(['OPENROUTER_VIDEO_MODEL']);
+  });
+});
+
+describe('plainTextVarNames', () => {
+  test('returns only plain_text binding names', () => {
+    expect(plainTextVarNames({
+      bindings: [
+        { type: 'plain_text', name: 'OPENROUTER_VIDEO_MODEL' },
+        { type: 'secret_text', name: 'OPENROUTER_API_KEY' },
+        { type: 'd1', name: 'DB' },
+        { type: 'plain_text' },
+      ],
+    })).toEqual(['OPENROUTER_VIDEO_MODEL']);
+    expect(plainTextVarNames({})).toEqual([]);
   });
 });
 
