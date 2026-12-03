@@ -2,6 +2,7 @@
 // in providers/ + one entry here.
 
 import { BadBodyError } from './errors.js';
+import { FacebookProvider } from './providers/facebook.js';
 import { InstagramProvider } from './providers/instagram.js';
 import { PinterestProvider } from './providers/pinterest.js';
 import { ThreadsProvider } from './providers/threads.js';
@@ -21,6 +22,7 @@ export function createRegistry(cfg: SocialConfig): Map<ProviderId, SocialProvide
   register(new InstagramProvider());
   register(new ThreadsProvider());
   register(new PinterestProvider());
+  register(new FacebookProvider());
 
   return registry;
 }

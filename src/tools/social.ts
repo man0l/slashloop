@@ -258,7 +258,7 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
   // ---- list_social_accounts ----
   server.tool(
     'list_social_accounts',
-    'List the connected social accounts (TikTok, YouTube, Instagram, Threads, Pinterest) that posts can be scheduled to. '
+    'List the connected social accounts (TikTok, YouTube, Instagram, Threads, Pinterest, Facebook Pages) that posts can be scheduled to. '
       + 'Returns each account id (use as integrationIds in create_social_post), provider, handle and status: active, reconnect_needed '
       + '(token expired — the user must reconnect in the web app) or disabled. Tokens are never returned. '
       + 'Instagram accounts also carry `insights` (available | unavailable | unknown) with `insightsReason`/`insightsHint` when views/reach/saves/shares cannot be read. '

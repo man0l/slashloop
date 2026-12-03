@@ -11,6 +11,7 @@ const HOSTS: Array<[ProviderId, RegExp]> = [
   ['tiktok', /(^|\.)tiktok\.com$/],
   ['youtube', /(^|\.)(youtube\.com|youtu\.be)$/],
   ['pinterest', /(^|\.)(pinterest\.[a-z.]+|pin\.it)$/],
+  ['facebook', /(^|\.)(facebook\.com|fb\.com|fb\.watch)$/],
 ];
 
 /** The platform a post URL lives on, or null for an unknown host / non-URL. */

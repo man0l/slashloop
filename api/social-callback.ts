@@ -10,7 +10,7 @@
 import { socialConfigFromEnv, stateSecret, workerOrigin } from './social.js';
 import { connectFailureReason, createRegistry, getProvider, socialStore, verifyOAuthState, type ProviderId } from '../src/social/index.js';
 
-const PROVIDERS: ProviderId[] = ['tiktok', 'youtube', 'instagram', 'threads', 'pinterest'];
+const PROVIDERS: ProviderId[] = ['tiktok', 'youtube', 'instagram', 'threads', 'pinterest', 'facebook'];
 
 function siteOrigin(): string {
   return (process.env.SOCIAL_SITE_URL ?? 'https://slashloop.dev').replace(/\/$/, '');
@@ -72,18 +72,21 @@ export async function GET(request: Request): Promise<Response> {
   try {
     const auth = await getProvider(registry, provider).authenticate(cfg, code, redirectUri, state);
     const existing = await socialStore.findIntegrationByInternalId(payload.sub, provider, auth.internalId);
-    await socialStore.upsertIntegration({
-      id: crypto.randomUUID(),
-      ownerId: payload.sub,
-      provider,
-      internalId: auth.internalId,
-      profile: auth.profile,
-      name: auth.name,
-      picture: auth.picture,
-      token: auth.accessToken,
-      refreshToken: auth.refreshToken,
-      expiresAt: auth.expiresIn ? Math.floor(Date.now() / 1000) + auth.expiresIn : undefined,
-    });
+    // Facebook: one consent can grant several Pages — each is its own account.
+    for (const account of [auth, ...(auth.otherAccounts ?? [])]) {
+      await socialStore.upsertIntegration({
+        id: crypto.randomUUID(),
+        ownerId: payload.sub,
+        provider,
+        internalId: account.internalId,
+        profile: account.profile,
+        name: account.name,
+        picture: account.picture,
+        token: account.accessToken,
+        refreshToken: account.refreshToken,
+        expiresAt: account.expiresIn ? Math.floor(Date.now() / 1000) + account.expiresIn : undefined,
+      });
+    }
     return bounce('ok', provider, undefined, { handle: auth.profile, existing: Boolean(existing) });
   } catch (err) {
     const detail = (err as { detail?: string }).detail;
