@@ -420,6 +420,15 @@ describe('reschedule_social_post', () => {
     expect((await call('reschedule_social_post', { groupId, publishAt: '2026-01-01T00:00:00Z' })).body.error).toBe('time_in_past');
     expect((await call('reschedule_social_post', { groupId: 'nope', publishAt: FUTURE })).body.error).toBe('not_found');
   });
+
+  test('a time inside the next engine tick counts as past (SLA-1832: now + 2 min lead + 2 min tick)', async () => {
+    const groupId = await createDraft();
+    const at = (seconds: number) => new Date(NOW_MS + seconds * 1000).toISOString();
+    const soon = await call('reschedule_social_post', { groupId, publishAt: at(180), schedule: true });
+    expect(soon.body).toMatchObject({ error: 'time_in_past', message: expect.stringContaining(`Earliest: ${at(240)}`) });
+    expect(rowsOf(groupId)[0]!.state).toBe('DRAFT');
+    expect((await call('reschedule_social_post', { groupId, publishAt: at(240), schedule: true })).body.state).toBe('scheduled');
+  });
 });
 
 describe('posted manually (SLA-1787)', () => {
