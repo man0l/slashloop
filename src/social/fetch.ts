@@ -33,6 +33,10 @@ export interface ProviderFetchOptions extends RequestInit {
   classify?: (body: string, status: number) => 'refresh-token' | 'reconnect' | 'bad-body' | 'retry' | undefined;
   /** Number of milliseconds to wait for the platform response. */
   timeoutMs?: number;
+  /** Re-attempts on transient failures (default 3). 0 for a call that
+   *  publishes: a timed-out publish may have gone live, and a re-send would
+   *  post it twice. */
+  maxRetries?: number;
   /** Overridden in tests; production sleeps RETRY_BACKOFF_MS. */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -44,12 +48,12 @@ export interface ProviderFetchOptions extends RequestInit {
  * MAX_RETRIES before surfacing as BadBodyError.
  */
 export async function providerFetch(url: string, options: ProviderFetchOptions = {}): Promise<Response> {
-  const { classify, timeoutMs = DEFAULT_TIMEOUT_MS, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), ...init } = options;
+  const { classify, timeoutMs = DEFAULT_TIMEOUT_MS, maxRetries = MAX_RETRIES, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), ...init } = options;
 
   let lastStatus = 0;
   let lastBody = '{}';
 
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(new Error(`provider timeout after ${timeoutMs}ms`)), timeoutMs);
     let response: Response;
@@ -59,7 +63,7 @@ export async function providerFetch(url: string, options: ProviderFetchOptions =
       clearTimeout(timer);
       // Aborted by the caller (request teardown) — not transient, rethrow.
       if (init.signal?.aborted) throw err;
-      if (attempt < MAX_RETRIES) {
+      if (attempt < maxRetries) {
         await sleep(RETRY_BACKOFF_MS);
         continue;
       }
@@ -73,7 +77,7 @@ export async function providerFetch(url: string, options: ProviderFetchOptions =
     lastBody = await response.text().catch(() => '{}');
 
     const kind = classify?.(lastBody, lastStatus) ?? classifyHttpError(lastStatus, lastBody);
-    if (kind === 'retry' && attempt < MAX_RETRIES) {
+    if (kind === 'retry' && attempt < maxRetries) {
       await sleep(RETRY_BACKOFF_MS);
       continue;
     }

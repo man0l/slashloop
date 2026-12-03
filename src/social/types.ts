@@ -15,7 +15,7 @@
 //                    bytes, publish IG containers, set thumbnails) — guarded
 //                    so a retry can never duplicate a post.
 
-export type ProviderId = 'tiktok' | 'youtube' | 'instagram' | 'threads' | 'pinterest';
+export type ProviderId = 'tiktok' | 'youtube' | 'instagram' | 'threads' | 'pinterest' | 'facebook';
 
 export interface MediaContent {
   type: 'image' | 'video';
@@ -68,6 +68,9 @@ export interface AuthTokenDetails extends AccountProfile {
   refreshToken?: string;
   /** Seconds until expiry (platform-reported); the store converts to an epoch. */
   expiresIn?: number;
+  /** More accounts the same consent granted (Facebook: every Page picked in
+   *  the dialog) — the callback stores each as its own integration. */
+  otherAccounts?: AuthTokenDetails[];
 }
 
 /** Everything a provider method may need. `post` is the DB row reduced to
@@ -178,6 +181,9 @@ export interface SocialConfig {
   instagram?: { clientId: string; clientSecret: string; graphVersion?: string };
   threads?: { clientId: string; clientSecret: string };
   pinterest?: { clientId: string; clientSecret: string };
+  /** Facebook Pages: the parent Facebook app (not the Instagram app) and the
+   *  Facebook Login for Business configuration the consent dialog uses. */
+  facebook?: { clientId: string; clientSecret: string; configId: string; graphVersion?: string };
   /** Cloudflare Stream credentials for the metadata scrub (video re-encode).
    *  Absent = video scrubbing fails fast with a setup message. */
   scrub?: { accountId: string; token: string };

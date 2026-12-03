@@ -1,6 +1,6 @@
 ---
 name: slashloop-social
-description: Schedule posts to connected social accounts (TikTok, YouTube, Instagram, Threads, Pinterest) and plan a week of posts across tagged account lanes with a rotation. Use before create_social_post when more than one account or more than one video a day is involved.
+description: Schedule posts to connected social accounts (TikTok, YouTube, Instagram, Threads, Pinterest, Facebook Pages) and plan a week of posts across tagged account lanes with a rotation. Use before create_social_post when more than one account or more than one video a day is involved.
 ---
 
 # Slashloop social posting and lane rotation

@@ -16,7 +16,13 @@ import { parseStoredTags, laneAndPrimary } from '../src/social/rotation.js';
 import { corsHeaders, corsPreflight } from '../src/lib/cors.js';
 import { signOAuthState, socialStore, getProvider, visibleOwnerIds, managedOwnerIds, createRegistry, type SocialConfig, type ProviderId } from '../src/social/index.js';
 
-const PROVIDERS: ProviderId[] = ['tiktok', 'youtube', 'instagram', 'threads', 'pinterest'];
+const PROVIDERS: ProviderId[] = ['tiktok', 'youtube', 'instagram', 'threads', 'pinterest', 'facebook'];
+
+/** The slashloop Meta app (developers.facebook.com/apps/1817307489408008). */
+const FACEBOOK_APP_ID = '1817307489408008';
+/** Its Facebook Login for Business configuration "Slashloop Page publishing"
+ *  (user access token; pages_show_list, pages_read_engagement, pages_manage_posts). */
+const FACEBOOK_PAGES_CONFIG_ID = '4606372189629641';
 
 export function socialConfigFromEnv(): SocialConfig {
   return {
@@ -44,6 +50,17 @@ export function socialConfigFromEnv(): SocialConfig {
       : undefined,
     pinterest: process.env.SOCIAL_PINTEREST_CLIENT_ID
       ? { clientId: process.env.SOCIAL_PINTEREST_CLIENT_ID, clientSecret: process.env.SOCIAL_PINTEREST_CLIENT_SECRET ?? '' }
+      : undefined,
+    // Only the app secret needs a binding (the Worker sits at the Free-plan
+    // var cap): the app id and the Login for Business config id are public
+    // and default to the slashloop Meta app's ("Slashloop Page publishing").
+    facebook: process.env.SOCIAL_FACEBOOK_CLIENT_SECRET
+      ? {
+          clientId: process.env.SOCIAL_FACEBOOK_CLIENT_ID ?? FACEBOOK_APP_ID,
+          clientSecret: process.env.SOCIAL_FACEBOOK_CLIENT_SECRET,
+          configId: process.env.SOCIAL_FACEBOOK_CONFIG_ID ?? FACEBOOK_PAGES_CONFIG_ID,
+          graphVersion: process.env.SOCIAL_META_GRAPH_VERSION,
+        }
       : undefined,
   };
 }
@@ -100,7 +117,7 @@ export async function GET(request: Request): Promise<Response> {
   // Which platforms have developer-app credentials on this deployment —
   // the site hides connect buttons for the rest instead of erroring on click.
   const cfg = socialConfigFromEnv();
-  const configured = [cfg.tiktok && 'tiktok', cfg.youtube && 'youtube', cfg.instagram && 'instagram', cfg.threads && 'threads', cfg.pinterest && 'pinterest'].filter(Boolean);
+  const configured = [cfg.tiktok && 'tiktok', cfg.youtube && 'youtube', cfg.instagram && 'instagram', cfg.threads && 'threads', cfg.pinterest && 'pinterest', cfg.facebook && 'facebook'].filter(Boolean);
   return json(200, { integrations: integrations.map(sanitizeIntegration), configured }, request);
 }
 
