@@ -46,6 +46,7 @@ import {
 import { UploadError, storeSocialMediaFromUrl, type StoredMedia } from '../social/media-upload.js';
 import { siteAwareFetch } from '../lib/site-fetch.js';
 import { setPostThumbnail, type ThumbnailTarget } from '../social/thumbnail.js';
+import { publishDateProblem } from '../social/publish-window.js';
 import { STATS_BUCKETS, STATS_MODES, getSocialStats, getSocialStatsDay, parseDayQuery, parseStatsQuery } from '../social/stats.js';
 import type { SocialIntegrationRow, SocialRotationRow } from '../social/types.js';
 
@@ -119,7 +120,6 @@ const LIST_MAX_LIMIT = 200;
 /** An ISO-8601 instant WITH an offset: a bare "2026-11-01T10:00:00" would be
  *  read in the server's zone, which is never what an agent means. */
 const OFFSET_RE = /(Z|[+-]\d{2}:?\d{2})$/i;
-const PAST_GRACE_SECONDS = 60;
 
 type TimeParse = { ok: true; seconds: number } | { ok: false; error: string; message: string };
 
@@ -130,8 +130,9 @@ function parseInstant(value: string, nowMs: number, opts: { allowPast: boolean }
   const ms = Date.parse(value);
   if (!Number.isFinite(ms)) return { ok: false, error: 'invalid_time', message: `Could not parse "${value}" as an ISO 8601 time.` };
   const seconds = Math.floor(ms / 1000);
-  if (!opts.allowPast && seconds < Math.floor(nowMs / 1000) - PAST_GRACE_SECONDS) {
-    return { ok: false, error: 'time_in_past', message: 'That time is already past; a past time would publish on the next scheduler tick. Pass a future time (or omit publishAt to save a draft).' };
+  const tooSoon = opts.allowPast ? null : publishDateProblem(seconds, nowMs);
+  if (tooSoon) {
+    return { ok: false, error: tooSoon.error, message: `${tooSoon.message} Earliest: ${iso(tooSoon.earliest)}. (Or omit publishAt to save a draft.)` };
   }
   return { ok: true, seconds };
 }
@@ -491,7 +492,7 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
         .max(35)
         .optional()
         .describe('Ordered media (slideshow images, or a single video).'),
-      publishAt: z.string().optional().describe('ISO 8601 time with offset. Omit to save a draft.'),
+      publishAt: z.string().optional().describe('ISO 8601 time with offset, at least 4 minutes from now unless manual=true. Omit to save a draft.'),
       stripMetadata: z.boolean().optional().describe('Re-capture the media before publishing so no source fingerprint/metadata survives.'),
       manual: z.boolean().optional().describe('true = the user posts it manually; the scheduler only tracks it (state posted_manually). Requires publishAt.'),
       settings: z
@@ -662,7 +663,7 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
       + 'Returns error "processing" (409) while any post in the group is publishing right now — retry shortly. Free.',
     {
       groupId: z.string().min(1).describe('groupId from list_social_posts / create_social_post.'),
-      publishAt: z.string().describe('New time, ISO 8601 with offset.'),
+      publishAt: z.string().describe('New time, ISO 8601 with offset, at least 4 minutes from now (error time_in_past otherwise).'),
       schedule: z.boolean().optional().describe('true = also promote a draft to scheduled (DRAFT → QUEUE).'),
     },
     { readOnlyHint: false },

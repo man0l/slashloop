@@ -2,7 +2,8 @@
 //
 //   GET    /api/social/posts?from=&to=   → groups in the epoch range (calendar feed)
 //   POST   /api/social/posts             → create a submission: one row per platform
-//   PATCH  /api/social/posts?id=<group>  → reschedule a group (409 while PROCESSING);
+//   PATCH  /api/social/posts?id=<group>  → reschedule a group (409 while PROCESSING;
+//          400 time_in_past before now + 4 min, src/social/publish-window.ts);
 //          body {thumbnail, postId?} sets the cover, also on published YouTube posts
 //          body {state:'MANUAL', postId?, releaseUrl?, releaseUrls?} marks it posted manually;
 //          each link lands only on the post of its own platform
@@ -20,6 +21,7 @@ import { socialConfigFromEnv } from './social.js';
 import { setPostThumbnail } from '../src/social/thumbnail.js';
 import { applyToOwners, createPost, deleteVisible, listCalendar, markManualVisible, type CreatePostInput } from '../src/social/posting.js';
 import type { GroupWriteResult } from '../src/social/store.js';
+import { publishDateProblem } from '../src/social/publish-window.js';
 
 function json(status: number, body: unknown, request: Request): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...corsHeaders(request) } });
@@ -67,6 +69,13 @@ export async function POST(request: Request): Promise<Response> {
     body = (await request.json()) as CreatePostInput;
   } catch {
     return json(400, { error: 'invalid_json' }, request);
+  }
+
+  // A scheduled post must land after the next engine tick (SLA-1832); drafts
+  // never publish and a manual post may log one already made.
+  if (!body.draft && !body.manual && Number.isFinite(Number(body.publishDate))) {
+    const tooSoon = publishDateProblem(Math.floor(Number(body.publishDate)), Date.now());
+    if (tooSoon) return json(400, tooSoon, request);
   }
 
   const result = await createPost(claims.sub, () => visibleOwnerIds(claims.sub, claims.email), body);
@@ -180,15 +189,20 @@ export async function PATCH(request: Request): Promise<Response> {
   if (body.state === 'QUEUE') {
     const publishDate = Math.floor(Number(body.publishDate));
     if (!Number.isFinite(publishDate)) return json(400, { error: 'invalid_publish_date' }, request);
+    const tooSoon = publishDateProblem(publishDate, Date.now());
+    if (tooSoon) return json(400, tooSoon, request);
     const { processing, count, mismatched } = await applyToVisible('scheduled', (ownerId) =>
       socialStore.scheduleGroup(ownerId, id, publishDate, body.stripMetadata ? 'SCRUB' : 'QUEUE'),
     );
     return processingGuard({ processing, mismatched }, { scheduled: count, publishDate });
   }
 
-  // Plain reschedule.
+  // Plain reschedule (the calendar drag). Never into the past: a queued post
+  // moved there publishes on the next engine tick (SLA-1832).
   const publishDate = Math.floor(Number(body.publishDate));
   if (!Number.isFinite(publishDate)) return json(400, { error: 'invalid_publish_date' }, request);
+  const tooSoon = publishDateProblem(publishDate, Date.now());
+  if (tooSoon) return json(400, tooSoon, request);
   const { processing, count, mismatched } = await applyToVisible('rescheduled', (ownerId) => socialStore.rescheduleGroup(ownerId, id, publishDate));
   return processingGuard({ processing, mismatched }, { rescheduled: count });
 }
