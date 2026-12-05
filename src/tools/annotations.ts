@@ -101,6 +101,7 @@ export const TOOL_ANNOTATION_ROWS = {
   set_rotation: ['Set Posting Rotation', F, F, T, F], // upsert by rotation name
   plan_rotation: ['Plan Posting Rotation', T, F, T, F], // computes a schedule, creates nothing
   upload_social_media: ['Upload Social Media', F, F, F, T], // fetches a public URL into storage
+  create_social_upload: ['Create Social Upload URL', F, F, F, F], // mints a one-time URL; the caller POSTs a local file to it
   create_social_post: ['Create Social Post', F, F, F, T], // saves a draft or schedules a public post on connected accounts
   list_social_posts: ['List Social Posts', T, F, T, F], // DB read
   get_social_stats: ['Get Social Stats', T, F, T, F], // DB read
