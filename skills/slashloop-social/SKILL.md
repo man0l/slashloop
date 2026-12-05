@@ -12,7 +12,18 @@ workspace-scoped. OAuth connecting happens in the web app, never over MCP.
 
 1. `list_social_accounts` — account ids, `status` (`active`, `reconnect_needed`,
    `disabled`), plus `tags`, `lane`, `primary`.
-2. `upload_social_media` for any media not already on a durable public URL.
+2. Media must be on a durable public URL:
+   - a public URL elsewhere → `upload_social_media({ url })` copies it in;
+   - a **file on local disk** → `create_social_upload({ contentType, sizeBytes })`
+     (`video/mp4`, `video/quicktime` ≤ 95MB; `image/jpeg|png|webp` ≤ 20MB; size
+     from `(Get-Item <path>).Length` or `stat -c %s <path>`). It returns a
+     one-time `uploadUrl` (≈15 min, one upload of exactly that type and size)
+     and ready `commands`; fill in `<path>` and run one, e.g.
+     `curl.exe -sS -X POST -H "content-type: video/mp4" --data-binary "@C:\path\S0101.mp4" "<uploadUrl>"`.
+     The response `{ url, type, sizeBytes }` gives the `url` for `create_social_post`.
+     Errors: 400 type/size mismatch (fix and retry the same URL), 401 expired
+     (mint a new one), 409 already used, 413 over the limit. Never route a local
+     file through a third-party host to get a public link.
 3. `create_social_post` — omit `publishAt` to save a draft. A scheduled post
    publishes on real accounts, so **confirm caption, media, accounts and time
    with the user first**.

@@ -1,4 +1,5 @@
-// Scheduler media storage shared by api/social-upload.ts (multipart) and the
+// Scheduler media storage shared by api/social-upload.ts (multipart),
+// api/social-upload-raw.ts (one-time raw-body URL from create_social_upload) and the
 // upload_social_media MCP tool (remote URL). Objects land in the THUMBS bucket
 // under social/ and are returned as STABLE PUBLIC URLs — TikTok photo posts
 // (PULL_FROM_URL) and Instagram containers fetch them later.

@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------
 // MCP Tools: social post scheduler — list_social_accounts, upload_social_media,
-// create_social_post, list_social_posts, get_social_stats, reschedule_social_post,
+// create_social_upload, create_social_post, list_social_posts, get_social_stats, reschedule_social_post,
 // mark_social_post_manual, delete_social_post, plus the lane/rotation planner: tag_social_account,
 // set_rotation, plan_rotation.
 //
@@ -43,7 +43,8 @@ import {
   type CreatePostInput,
   type CreatePostResult,
 } from '../social/posting.js';
-import { UploadError, storeSocialMediaFromUrl, type StoredMedia } from '../social/media-upload.js';
+import { UploadError, classifyMediaType, storeSocialMediaFromUrl, type StoredMedia } from '../social/media-upload.js';
+import { mintUploadToken, type MintedUpload } from '../social/upload-token.js';
 import { siteAwareFetch } from '../lib/site-fetch.js';
 import { setPostThumbnail, type ThumbnailTarget } from '../social/thumbnail.js';
 import { publishDateProblem } from '../social/publish-window.js';
@@ -71,6 +72,8 @@ export interface SocialToolDeps {
   getRotation: typeof socialStore.getRotation;
   upsertRotation: typeof socialStore.upsertRotation;
   uploadFromUrl: (url: string) => Promise<StoredMedia>;
+  /** Mint a one-time raw-upload URL (src/social/upload-token.ts); null when no signing secret is set. */
+  mintUpload: (input: { ownerId: string; contentType: string; sizeBytes: number }, nowMs: number) => Promise<MintedUpload | null>;
   now: () => number;
   connectUrl: () => string;
 }
@@ -101,6 +104,7 @@ export const defaultSocialDeps: SocialToolDeps = {
   getRotation: socialStore.getRotation,
   upsertRotation: socialStore.upsertRotation,
   uploadFromUrl: (url) => storeSocialMediaFromUrl(url, siteAwareFetch),
+  mintUpload: mintUploadToken,
   now: () => Date.now(),
   connectUrl: () => `${canonicalSiteUrl()}/calendar`,
 };
@@ -452,6 +456,7 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
     'upload_social_media',
     'Copy an image or video from a public http(s) URL into Slashloop storage and return a stable public URL to use in create_social_post media. '
       + 'Use it for any file that is not already on a durable public URL; rendered experiment images (the image URLs from get_experiment) can be passed directly. '
+      + 'For a file on local disk (no public URL), use create_social_upload instead. '
       + 'Accepted: JPEG/PNG/WebP images up to 20MB, MP4/MOV videos up to 95MB (same limits as the web uploader). Free; no credits charged.',
     { url: z.string().url().describe('Public http(s) URL of the image or video to store.') },
     { readOnlyHint: false },
@@ -463,6 +468,53 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
         if (err instanceof UploadError) return text({ error: err.code, message: err.message, ...err.detail }, true);
         throw err;
       }
+    }),
+  );
+
+  // ---- create_social_upload ----
+  server.tool(
+    'create_social_upload',
+    'Upload a LOCAL file (on the machine running the agent) to Slashloop storage, for create_social_post media. Step 1 of 2: returns a one-time `uploadUrl` '
+      + '(valid ~15 minutes, one upload of exactly this content type and size) plus ready-to-run `commands`. Step 2: run one command with the file path filled in '
+      + '(raw body, not multipart; header content-type must match). It prints {url, type, sizeBytes}: pass that url to create_social_post media. '
+      + 'Get sizeBytes from the file itself (PowerShell: (Get-Item <path>).Length; bash: stat -c %s <path>, macOS stat -f %z <path>). '
+      + 'Accepted: image/jpeg, image/png, image/webp up to 20MB; video/mp4, video/quicktime up to 95MB. A failed upload (400) can be retried with the same URL; '
+      + 'a used or expired URL needs a new create_social_upload. For media already on a public URL use upload_social_media. Free; no credits charged.',
+    {
+      contentType: z.string().min(1).describe('MIME type of the file: video/mp4, video/quicktime, image/jpeg, image/png or image/webp.'),
+      sizeBytes: z.number().int().positive().describe('Exact file size in bytes.'),
+    },
+    { readOnlyHint: false },
+    ({ contentType, sizeBytes }) => withCaller(async ({ userId }) => {
+      const info = classifyMediaType(contentType);
+      if (!info) {
+        return text({
+          error: 'unsupported_type',
+          message: `Unsupported media type: ${contentType}. Use video/mp4, video/quicktime, image/jpeg, image/png or image/webp.`,
+          type: contentType,
+        }, true);
+      }
+      if (sizeBytes > info.maxBytes) {
+        return text({ error: 'too_large', message: `Media must be at most ${info.maxBytes} bytes.`, maxBytes: info.maxBytes, sizeBytes }, true);
+      }
+      const type = contentType.split(';')[0]!.trim().toLowerCase();
+      const minted = await d.mintUpload({ ownerId: userId, contentType: type, sizeBytes }, d.now());
+      if (!minted) return text({ error: 'upload_unavailable', message: 'Local-file uploads are not configured on this deployment (no signing secret).' }, true);
+      const url = minted.uploadUrl;
+      return text({
+        uploadUrl: url,
+        method: 'POST',
+        headers: { 'content-type': type },
+        expiresAt: minted.expiresAt,
+        contentType: type,
+        sizeBytes,
+        commands: {
+          powershell: `curl.exe -sS -X POST -H "content-type: ${type}" --data-binary "@<path>" "${url}"`,
+          powershellNative: `Invoke-RestMethod -Method Post -Uri '${url}' -ContentType '${type}' -InFile '<path>'`,
+          curl: `curl -sS -X POST -H 'content-type: ${type}' --data-binary '@<path>' '${url}'`,
+        },
+        next: 'Replace <path> with the local file path and run one command. Its response is {url, type, sizeBytes}; pass url to create_social_post media.',
+      });
     }),
   );
 

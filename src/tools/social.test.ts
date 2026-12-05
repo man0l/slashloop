@@ -87,7 +87,7 @@ describe('registration', () => {
     const client = new Client({ name: 'c', version: '0' });
     await Promise.all([server.connect(a), client.connect(b)]);
     const names = (await client.listTools()).tools.map((t) => t.name);
-    for (const n of ['list_social_accounts', 'upload_social_media', 'create_social_post', 'list_social_posts', 'get_social_stats', 'reschedule_social_post', 'delete_social_post', 'mark_social_post_manual', 'set_social_post_thumbnail', 'tag_social_account', 'set_pinterest_default_board', 'set_rotation', 'plan_rotation']) {
+    for (const n of ['list_social_accounts', 'upload_social_media', 'create_social_upload', 'create_social_post', 'list_social_posts', 'get_social_stats', 'reschedule_social_post', 'delete_social_post', 'mark_social_post_manual', 'set_social_post_thumbnail', 'tag_social_account', 'set_pinterest_default_board', 'set_rotation', 'plan_rotation']) {
       expect(names).toContain(n);
     }
     const create = (await client.listTools()).tools.find((t) => t.name === 'create_social_post')!;
@@ -583,6 +583,67 @@ describe('upload_social_media', () => {
     });
     expect(isError).toBe(true);
     expect(body).toMatchObject({ error: 'unsupported_type', type: 'image/gif' });
+  });
+});
+
+describe('create_social_upload', () => {
+  const SECRET_ENV = ['MEDIA_SIGNING_SECRET', 'PUBLIC_URL'] as const;
+  const saved: Record<string, string | undefined> = {};
+  beforeEach(() => {
+    for (const k of SECRET_ENV) saved[k] = process.env[k];
+    process.env.MEDIA_SIGNING_SECRET = 'test-upload-secret';
+    process.env.PUBLIC_URL = 'https://api.test';
+  });
+  afterEach(() => {
+    for (const k of SECRET_ENV) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  });
+
+  test('rejects unsupported types', async () => {
+    const { isError, body } = await call('create_social_upload', { contentType: 'image/gif', sizeBytes: 100 });
+    expect(isError).toBe(true);
+    expect(body).toMatchObject({ error: 'unsupported_type', type: 'image/gif' });
+  });
+
+  test('rejects oversize sizeBytes per media kind', async () => {
+    const video = await call('create_social_upload', { contentType: 'video/mp4', sizeBytes: 95 * 1024 * 1024 + 1 });
+    expect(video.isError).toBe(true);
+    expect(video.body).toMatchObject({ error: 'too_large', maxBytes: 95 * 1024 * 1024 });
+    const image = await call('create_social_upload', { contentType: 'image/png', sizeBytes: 20 * 1024 * 1024 + 1 });
+    expect(image.body).toMatchObject({ error: 'too_large', maxBytes: 20 * 1024 * 1024 });
+  });
+
+  test('returns a one-time URL whose token verifies to the caller, type and size', async () => {
+    const { verifyUploadToken } = await import('../social/upload-token.js');
+    const { isError, body } = await call('create_social_upload', { contentType: 'Video/MP4', sizeBytes: 18249047 });
+    expect(isError).toBe(false);
+    expect(body.uploadUrl).toStartWith('https://api.test/api/social/upload/raw/');
+    expect(body.contentType).toBe('video/mp4');
+    expect(Date.parse(body.expiresAt) - NOW_MS).toBe(15 * 60 * 1000);
+    expect(body.commands.powershell).toContain('curl.exe');
+    expect(body.commands.powershell).toContain('content-type: video/mp4');
+    expect(body.commands.powershell).toContain(body.uploadUrl);
+    const token = body.uploadUrl.split('/').pop();
+    const verified = await verifyUploadToken(token, NOW_MS + 1000);
+    expect(verified).toMatchObject({ ok: true, claims: { ownerId: 'alice', contentType: 'video/mp4', sizeBytes: 18249047 } });
+  });
+
+  test('upload_unavailable without a signing secret', async () => {
+    const { isError, body } = await call('create_social_upload', { contentType: 'image/jpeg', sizeBytes: 10 }, { mintUpload: async () => null });
+    expect(isError).toBe(true);
+    expect(body.error).toBe('upload_unavailable');
+  });
+
+  test('upload_social_media points local files here', async () => {
+    const server = new McpServer({ name: 't', version: '0' });
+    registerSocialTools(server, deps());
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'c', version: '0' });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    const tool = (await client.listTools()).tools.find((t) => t.name === 'upload_social_media')!;
+    expect(tool.description).toContain('create_social_upload');
   });
 });
 

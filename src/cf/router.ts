@@ -29,6 +29,7 @@ import * as socialPosts from '../../api/social-posts.js';
 import * as socialStats from '../../api/social-stats.js';
 import * as socialStatsDay from '../../api/social-stats-day.js';
 import * as socialUpload from '../../api/social-upload.js';
+import * as socialUploadRaw from '../../api/social-upload-raw.js';
 import * as internalRawBatch from './internal.js';
 import * as mediaRoutes from './media-routes.js';
 import * as toolsCreators from './tools-creators.js';
@@ -144,6 +145,8 @@ const ROUTES: Route[] = [
   // /api/social/callback/<provider> while the module dispatches by method.
   { re: /^\/api\/social\/integrations$/, mod: socialIntegrations },
   { re: /^\/api\/social\/upload$/, mod: socialUpload },
+  // One-time raw-body upload URL minted by the create_social_upload MCP tool.
+  { re: /^\/api\/social\/upload\/raw\/([A-Za-z0-9._-]+)$/, mod: socialUploadRaw, inject: { token: '$1' } },
   { re: /^\/api\/social\/callback\/([^/]+?)$/, mod: socialCallback, inject: { callback: '$1' } },
   { re: /^\/api\/social\/posts$/, mod: socialPosts },
   { re: /^\/api\/social\/stats$/, mod: socialStats },
