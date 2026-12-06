@@ -54,3 +54,18 @@ test('baseline-sample flag flip counts as a change outside baseline mode', () =>
   expect(videoStatsChanged(stored({ isBaselineSample: true }), scraped(), false)).toBe(true);
   expect(videoStatsChanged(stored({ isBaselineSample: true }), scraped(), true)).toBe(false);
 });
+
+test('a trial Reel is hidden on sight and promoted once it reaches the profile (SLA-1850)', () => {
+  const trial = { ...scraped(), platform: 'reels' as const, trial: true, raw: { surface: 'trial' } };
+  // Stored visible and untagged (scraped before trials were recognised).
+  expect(videoStatsChanged(stored(), trial, false)).toBe(true);
+  // Already hidden and tagged: nothing to write.
+  const hiddenTagged = stored({ isBaselineSample: true });
+  expect(videoStatsChanged({ ...hiddenTagged, rawJson: JSON.stringify(trial.raw) }, trial, false)).toBe(false);
+  // A baseline-only scrape must not count a hidden trial as a change either.
+  expect(videoStatsChanged({ ...hiddenTagged, rawJson: JSON.stringify(trial.raw) }, trial, true)).toBe(false);
+
+  // Graduated: the stored tag is stale even when the row is already hidden.
+  const graduated = { ...scraped(), platform: 'reels' as const, raw: { surface: 'grid' } };
+  expect(videoStatsChanged({ ...hiddenTagged, rawJson: JSON.stringify(trial.raw) }, graduated, true)).toBe(true);
+});

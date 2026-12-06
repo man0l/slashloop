@@ -1,8 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import {
-  blobClosed, extractInstagramShortcode, fetchCreatorReels, INSTAGRAM_TAB_ATTEMPTS, isInstagramUrl, normalizeReel,
-  parseInstagramUsername, parseReelPage, parseReelsTab, postedAtFromPk, profileMissing, reelDurationSec, reelVideoUrls,
-  setInstagramSleep, type InstagramHttp,
+  blobClosed, extractInstagramShortcode, fetchCreatorReels, INSTAGRAM_TAB_ATTEMPTS, isInstagramUrl, mergeReelSurfaces,
+  normalizeReel, parseInstagramUsername, parseProfileGrid, parseReelPage, parseReelsTab, postedAtFromPk, profileMissing,
+  reelDurationSec, reelVideoUrls, setInstagramSleep, type InstagramHttp,
 } from './instagram-web.js';
 import { proxyAdapter, runInstagramProxyScrape } from './proxy-adapter.js';
 import { selectDownloadAdapter } from './index.js';
@@ -49,6 +49,21 @@ function tabHtml(edges: unknown[], opts: { profileBlob?: boolean; hasNext?: bool
       xig_user_by_username: {
         pk: '58282347170',
         polaris_clips_connection: { edges, page_info: { end_cursor: 'AQH', has_next_page: opts.hasNext ?? true } },
+      },
+    }))
+    + '</body></html>';
+}
+
+// Profile grid (`/<user>/`): code, pk, product_type and pin state, no counts.
+function gridNode(code: string, pk: string, extra: Record<string, unknown> = {}) {
+  return { node: { __typename: 'XIGPolarisVideoMedia', pk, code, media_type: 2, product_type: 'clips', display_uri: `https://scontent.cdninstagram.com/${code}.jpg`, ...extra } };
+}
+
+function gridHtml(edges: unknown[], hasNext = true): string {
+  return '<html><head><meta property="og:description" content="1K Followers" /></head><body>'
+    + sjs(relay({
+      xig_user_by_username: {
+        polaris_ordered_timeline_connection: { edges, page_info: { end_cursor: 'AQH', has_next_page: hasNext } },
       },
     }))
     + '</body></html>';
@@ -204,19 +219,94 @@ describe('parseReelPage + normalizeReel', () => {
   });
 });
 
+// Trial Reels (SLA-1850): pks newer than everything on the grid.
+const PK_TRIAL_A = '3898000000000000000';
+const PK_TRIAL_B = '3898100000000000000';
+const PK_GRID_A = '3890000000000000000';
+const PK_GRID_B = '3880000000000000000';
+const PK_PHOTO = '3870000000000000000';
+
+describe('profile grid + trial Reels (SLA-1850)', () => {
+  test('parseProfileGrid keeps every code, Reels only as entries, pins out of the window', () => {
+    const grid = parseProfileGrid(gridHtml([
+      gridNode('PINNEDOLD1', PK_OLD, { timeline_pinned_user_ids: ['1'] }),
+      gridNode('GRIDREEL1', PK_GRID_A),
+      gridNode('PHOTOPOST1', PK_PHOTO, { media_type: 1, product_type: 'feed' }),
+    ]));
+    expect([...grid.codes]).toEqual(['PINNEDOLD1', 'GRIDREEL1', 'PHOTOPOST1']);
+    expect(grid.reels.map(r => [r.code, r.surface, r.pinned])).toEqual([['PINNEDOLD1', 'grid', true], ['GRIDREEL1', 'grid', false]]);
+    expect(grid.oldestAt?.getTime()).toBe(postedAtFromPk(PK_PHOTO)!.getTime());
+    expect(grid.hasNextPage).toBe(true);
+  });
+
+  test('a clips Reel the grid should hold but does not is a trial; older ones are past the window', () => {
+    const tab = parseReelsTab(tabHtml([
+      tabNode('TRIALREEL1', PK_TRIAL_A),
+      tabNode('GRIDREEL1', PK_GRID_A),
+      tabNode('OLDREEL01', PK_OLD),
+      tabNode('PINNEDREEL', PK_TRIAL_B, { clips_tab_pinned_user_ids: ['1'] }),
+    ]), 'glowupmenclub').reels;
+    const grid = parseProfileGrid(gridHtml([gridNode('GRIDREEL1', PK_GRID_A), gridNode('GRIDONLY01', PK_GRID_B)]));
+    const surfaces = (g: typeof grid | null) => Object.fromEntries(mergeReelSurfaces(tab, g).map(r => [r.code, r.surface]));
+
+    expect(surfaces(grid)).toEqual({
+      TRIALREEL1: 'trial', GRIDREEL1: 'reels_tab', OLDREEL01: 'reels_tab', PINNEDREEL: 'reels_tab', GRIDONLY01: 'grid',
+    });
+    // A grid with no next page is the whole profile: anything off it is a trial.
+    expect(surfaces({ ...grid, hasNextPage: false }).OLDREEL01).toBe('trial');
+    // No grid (or an empty one): nothing is tagged, as before.
+    expect(new Set(Object.values(surfaces(null)))).toEqual(new Set(['reels_tab']));
+    expect(new Set(Object.values(surfaces(parseProfileGrid(gridHtml([])))))).toEqual(new Set(['reels_tab']));
+  });
+
+  test('@outsmartapp shape: trials ride along tagged, the grid Reels are the feed, scored on likes', async () => {
+    const TAB = 'https://www.instagram.com/outsmartapp/reels/';
+    const GRID = 'https://www.instagram.com/outsmartapp/';
+    const reel = (c: string) => `https://www.instagram.com/reel/${c}/`;
+    const http = fakeHttp({
+      [TAB]: [{ status: 200, text: tabHtml([tabNode('TRIALREEL2', PK_TRIAL_B, { play_count: 1979, like_count: 24 }), tabNode('TRIALREEL1', PK_TRIAL_A)]) }],
+      [GRID]: [{ status: 200, text: gridHtml([
+        gridNode('GRIDREEL1', PK_GRID_A),
+        gridNode('GRIDREEL2', PK_GRID_B),
+        gridNode('PHOTOPOST1', PK_PHOTO, { media_type: 1, product_type: 'feed' }),
+      ]) }],
+      [reel('GRIDREEL1')]: [{ status: 200, text: reelHtml('GRIDREEL1', { ...MEDIA, pk: PK_GRID_A, like_count: 31108, like_and_view_counts_disabled: false }) }],
+      [reel('GRIDREEL2')]: [{ status: 200, text: reelHtml('GRIDREEL2', { ...MEDIA, pk: PK_GRID_B, like_count: 9263, like_and_view_counts_disabled: false }) }],
+    });
+    const r = await fetchCreatorReels('@outsmartapp', { limit: 12 }, http);
+
+    expect(http.calls).toEqual([TAB, GRID, reel('GRIDREEL1'), reel('GRIDREEL2')]);
+    expect(r.items.map(i => [i.externalId, i.raw.surface, i.trial ?? false])).toEqual([
+      ['GRIDREEL1', 'grid', false],
+      ['GRIDREEL2', 'grid', false],
+      ['TRIALREEL2', 'trial', true],
+      ['TRIALREEL1', 'trial', true],
+    ]);
+    expect(r.items[0]).toMatchObject({ views: 0, likes: 31108 });
+    expect(r.items[2]).toMatchObject({ views: 1979, likes: 24, caption: '' });
+    expect(JSON.stringify(r.items[2]!.raw)).toContain('"surface":"trial"');
+    expect(r.rawCount).toBe(4);
+    expect(r.notices.some(n => n.includes('2 trial Reels'))).toBe(true);
+    expect(r.notices.some(n => n.includes('scored on likes'))).toBe(true);
+  });
+});
+
 describe('fetchCreatorReels', () => {
   const TAB = 'https://www.instagram.com/glowupmenclub/reels/';
+  const GRID = 'https://www.instagram.com/glowupmenclub/';
   const reel = (c: string) => `https://www.instagram.com/reel/${c}/`;
 
   test('recency is applied before any Reel page is fetched', async () => {
     const http = fakeHttp({
       [TAB]: [{ status: 200, text: tabHtml([tabNode('NEWREEL01', PK_NEW), tabNode('OLDREEL01', PK_OLD)]) }],
+      [GRID]: [{ status: 200, text: gridHtml([gridNode('NEWREEL01', PK_NEW), gridNode('OLDREEL01', PK_OLD)]) }],
       [reel('NEWREEL01')]: [{ status: 200, text: reelHtml('NEWREEL01', { ...MEDIA, pk: PK_NEW, taken_at: 1793500000 }) }],
     });
     const cutoff = postedAtFromPk(PK_NEW)!.getTime() - 86_400_000;
     const r = await fetchCreatorReels('@glowupmenclub', { limit: 12, postedAfter: new Date(cutoff) }, http);
     expect(r.items.map(i => i.externalId)).toEqual(['NEWREEL01']);
-    expect(http.calls).toEqual([TAB, reel('NEWREEL01')]);
+    expect(r.items[0]!.raw.surface).toBe('reels_tab');
+    expect(http.calls).toEqual([TAB, GRID, reel('NEWREEL01')]);
     expect(r.notices).toEqual([]);
   });
 
@@ -229,7 +319,9 @@ describe('fetchCreatorReels', () => {
       [reel('NEWREEL01')]: [{ status: 200, text: reelHtml('NEWREEL01', { ...MEDIA, pk: PK_NEW }) }],
     });
     const r = await fetchCreatorReels('glowupmenclub', { limit: 12, hydrate: 1 }, http);
-    expect(http.calls).toEqual([TAB, TAB, reel('NEWREEL01')]);
+    // The grid 404s: one try, and the scrape runs on untagged, as before.
+    expect(http.calls).toEqual([TAB, TAB, GRID, reel('NEWREEL01')]);
+    expect(r.notices.some(n => n.includes('profile grid did not load'))).toBe(true);
     expect(r.items).toHaveLength(2);
     expect(r.items[0]!.caption).toBe('Your hair is damaged. Two tests prove it.');
     expect(r.items[1]).toMatchObject({ externalId: 'OLDREEL01', caption: '', durationSec: null });
@@ -250,6 +342,28 @@ describe('fetchCreatorReels', () => {
     });
     const ok = await fetchCreatorReels('glowupmenclub', { limit: 5 }, late);
     expect(ok.items.map(i => i.externalId)).toEqual(['NEWREEL01']);
+  });
+
+  test('a page fetch that throws (timeout, dropped tunnel) is retried, not fatal', async () => {
+    const base = fakeHttp({
+      [TAB]: [{ status: 200, text: tabHtml([tabNode('NEWREEL01', PK_NEW)]) }],
+      [GRID]: [{ status: 200, text: gridHtml([gridNode('NEWREEL01', PK_NEW)]) }],
+      [reel('NEWREEL01')]: [{ status: 200, text: reelHtml('NEWREEL01', { ...MEDIA, pk: PK_NEW }) }],
+    });
+    const thrown = new Set<string>();
+    const http: InstagramHttp = {
+      async getText(url, opts) {
+        if (!thrown.has(url)) {
+          thrown.add(url);
+          throw new DOMException('The operation was aborted.', 'AbortError');
+        }
+        return base.getText(url, opts);
+      },
+      getBuffer: base.getBuffer,
+    };
+    const r = await fetchCreatorReels('glowupmenclub', { limit: 5 }, http);
+    expect(r.items.map(i => [i.externalId, i.raw.hydrated])).toEqual([['NEWREEL01', true]]);
+    expect(r.notices.filter(n => /did not load|did not serve/.test(n))).toEqual([]);
   });
 
   test('a handle that does not exist stops after two exits agree', async () => {

@@ -32,6 +32,20 @@
 //     page goes out on a fresh tunnel (a pooled retry would reuse the walled
 //     IP), and redirects are not followed: the 302 is ~0 bytes, the login
 //     page it points at is ~445KB.
+//
+// Trial Reels (SLA-1850, probed on @outsmartapp 2026-12-06): logged out is a
+// non-follower, and trial Reels are shown ONLY to non-followers. So the clips
+// connection above can be all trials (12 test Reels from one morning) while
+// the Reels a follower sees, the account's real winners, are only on the
+// profile grid: `GET /<user>/` → `polaris_ordered_timeline_connection`, the
+// latest 12 posts with code, pk, product_type and pin state, but NO counts.
+//   * A clips Reel that is missing from the grid while the grid covers its
+//     date is `trial`. It is kept (it shows what the account is testing) but
+//     never enters the feed, the baselines or the outlier list.
+//   * A grid Reel the clips connection did not carry has no view count
+//     anywhere logged out (reel page and embed give likes only), so it goes
+//     out with views 0 and its Reel page's likes; scoring then ranks that
+//     creator on likes (src/scoring.ts).
 // ---------------------------------------------------------------------------
 
 import type { NormalizedVideo } from '../../normalizers.js';
@@ -68,6 +82,8 @@ const PAGE_MAX_BYTES = 1024 * 1024;
 
 /** Tab attempts. A walled attempt costs a 302 and a handshake, not a page. */
 export const INSTAGRAM_TAB_ATTEMPTS = 5;
+/** Grid attempts. Without the grid the scrape still runs, untagged. */
+export const INSTAGRAM_GRID_ATTEMPTS = 3;
 /** Reel page attempts. */
 export const INSTAGRAM_REEL_ATTEMPTS = 3;
 
@@ -76,6 +92,7 @@ export const INSTAGRAM_TAB_PAGE_SIZE = 12;
 
 /** Modelled bytes for the traffic pre-authorisation. */
 export const ESTIMATED_IG_TAB_BYTES = 480 * 1024;
+export const ESTIMATED_IG_GRID_BYTES = 540 * 1024;
 export const ESTIMATED_IG_REEL_PAGE_BYTES = 520 * 1024;
 
 const SAFARI_UA =
@@ -244,6 +261,14 @@ export interface InstagramProfile {
   isPrivate: boolean;
 }
 
+/**
+ * Where the Reel was seen (SLA-1850). `reels_tab`: the clips connection, with
+ * plays. `grid`: only on the profile grid, so no view count logged out.
+ * `trial`: in the clips connection but not on the profile, so only
+ * non-followers are shown it.
+ */
+export type ReelSurface = 'reels_tab' | 'grid' | 'trial';
+
 export interface InstagramTabReel {
   code: string;
   pk: string | null;
@@ -253,6 +278,7 @@ export interface InstagramTabReel {
   coverUrl: string;
   pinned: boolean;
   countsHidden: boolean;
+  surface: ReelSurface;
 }
 
 export interface ReelsTabPage {
@@ -304,6 +330,7 @@ export function parseReelsTab(html: string, username: string): ReelsTabPage {
           coverUrl: typeof n.display_uri === 'string' ? n.display_uri : '',
           pinned: Array.isArray(n.clips_tab_pinned_user_ids) && n.clips_tab_pinned_user_ids.length > 0,
           countsHidden: hidden,
+          surface: 'reels_tab',
         });
       }
     }
@@ -320,6 +347,79 @@ export function parseReelsTab(html: string, username: string): ReelsTabPage {
   }
 
   return { profile, reels, hasNextPage };
+}
+
+export interface ProfileGrid {
+  /** Every post code on the grid, Reel or not. */
+  codes: Set<string>;
+  /** The grid's Reels, as tab entries without counts (surface `grid`). */
+  reels: InstagramTabReel[];
+  /** Oldest unpinned post: the grid vouches for nothing posted before it. */
+  oldestAt: Date | null;
+  hasNextPage: boolean;
+}
+
+/** Read the profile grid (`polaris_ordered_timeline_connection` on `/<user>/`). */
+export function parseProfileGrid(html: string): ProfileGrid {
+  const codes = new Set<string>();
+  const reels: InstagramTabReel[] = [];
+  let oldestAt: Date | null = null;
+  let hasNextPage = false;
+
+  for (const blob of extractSjsBlobs(html, ['polaris_ordered_timeline_connection'])) {
+    for (const node of walk(blob)) {
+      const conn = node.polaris_ordered_timeline_connection;
+      if (!conn || !Array.isArray(conn.edges)) continue;
+      hasNextPage = hasNextPage || Boolean(conn.page_info?.has_next_page);
+      for (const edge of conn.edges) {
+        const n = edge?.node;
+        const code = typeof n?.code === 'string' ? n.code : null;
+        if (!code || codes.has(code)) continue;
+        codes.add(code);
+        const pk = n.pk != null ? String(n.pk) : null;
+        const pinned = Array.isArray(n.timeline_pinned_user_ids) && n.timeline_pinned_user_ids.length > 0;
+        const at = postedAtFromPk(pk);
+        if (!pinned && at && (!oldestAt || at < oldestAt)) oldestAt = at;
+        if (n.product_type !== 'clips') continue;
+        reels.push({
+          code,
+          pk,
+          plays: 0,
+          likes: null,
+          comments: 0,
+          coverUrl: typeof n.display_uri === 'string' ? n.display_uri : '',
+          pinned,
+          countsHidden: false,
+          surface: 'grid',
+        });
+      }
+    }
+  }
+  return { codes, reels, oldestAt, hasNextPage };
+}
+
+/**
+ * Tag the clips connection against the grid. A clips Reel the grid does not
+ * hold is `trial` only where the grid covers its date (the whole account when
+ * the grid has no next page); older ones are past the grid's window and stay
+ * `reels_tab`. Grid Reels the clips connection missed are added as `grid`.
+ *
+ * Known false positive: a Reel the creator removed from the profile grid is
+ * still on their Reels tab, and reads as `trial` here.
+ */
+export function mergeReelSurfaces(tab: InstagramTabReel[], grid: ProfileGrid | null): InstagramTabReel[] {
+  if (!grid || grid.codes.size === 0) return tab;
+  const covers = (r: InstagramTabReel): boolean => {
+    if (!grid.hasNextPage) return true;
+    const at = postedAtFromPk(r.pk);
+    return Boolean(at && grid.oldestAt && at >= grid.oldestAt);
+  };
+  const out = tab.map((r): InstagramTabReel => (
+    !grid.codes.has(r.code) && !r.pinned && covers(r) ? { ...r, surface: 'trial' } : r
+  ));
+  const inTab = new Set(tab.map(r => r.code));
+  for (const g of grid.reels) if (!inTab.has(g.code)) out.push(g);
+  return out;
 }
 
 /** The media object for `code` on a /reel/<code>/ page, or null. */
@@ -414,12 +514,14 @@ export function normalizeReel(
     transcript: null,
     transcriptSource: 'none',
     sound: reelSound(media, handle),
+    ...(tab.surface === 'trial' ? { trial: true } : {}),
     // Compact on purpose: rawJson is persisted per video, and the media object
     // is ~50KB of expiring signed URLs and a dash manifest.
     raw: {
       source: 'instagram-web',
       code: tab.code,
       pk: tab.pk ?? (media?.pk != null ? String(media.pk) : null),
+      surface: tab.surface,
       pinned: tab.pinned,
       likesHidden: hidden,
       hydrated: Boolean(media),
@@ -450,7 +552,10 @@ async function getPage(
   const { attempts, statuses = [] } = opts;
   let last: { text: string; status: number } | null = null;
   for (let i = 0; i < attempts; i++) {
-    const r = await http.getText(url, { stopAfter: opts.stopAfter, profilePage: opts.profilePage });
+    // A dropped tunnel or a 30s timeout throws (probed 2026-12-06: ~1 in 6
+    // pages). That is one bad exit, not a failed scrape: retry like a wall.
+    const r = await http.getText(url, { stopAfter: opts.stopAfter, profilePage: opts.profilePage })
+      .catch((): InstagramHttpResult => ({ status: 0, ok: false, text: '', bytes: 0 }));
     last = { text: r.text, status: r.status };
     statuses.push(r.status);
     if (r.ok && ok(r.text)) return last;
@@ -519,18 +624,40 @@ export async function fetchCreatorReels(
   if (page.profile?.isPrivate) {
     return { items: [], rawCount: 0, notices: [`@${username} is a private Instagram account — nothing can be scraped`] };
   }
-  if (!page.reels.length) {
+
+  const gridPage = await getPage(
+    http,
+    `${WEB_BASE}/${encodeURIComponent(username)}/`,
+    (t) => t.includes('polaris_ordered_timeline_connection'),
+    {
+      stopAfter: 'polaris_ordered_timeline_connection',
+      attempts: INSTAGRAM_GRID_ATTEMPTS,
+      giveUp: (r) => r.status === 404,
+    },
+  );
+  const grid = gridPage ? parseProfileGrid(gridPage.text) : null;
+  if (!grid) {
+    notices.push(`[info] @${username}'s profile grid did not load — trial Reels could not be told apart this run`);
+  }
+
+  const merged = mergeReelSurfaces(page.reels, grid);
+  if (!merged.length) {
     return { items: [], rawCount: 0, notices: [`@${username} has no public Reels`] };
   }
 
-  const dated = page.reels.map(r => ({ r, at: postedAtFromPk(r.pk) }));
-  let kept = dated;
-  if (req.postedAfter) {
-    const cutoff = req.postedAfter.getTime();
-    kept = dated.filter(d => !d.at || d.at.getTime() >= cutoff);
-  }
-  kept.sort((a, b) => (b.at?.getTime() ?? 0) - (a.at?.getTime() ?? 0));
-  kept = kept.slice(0, Math.max(0, req.limit));
+  const byRecency = (list: InstagramTabReel[]) => {
+    let dated = list.map(r => ({ r, at: postedAtFromPk(r.pk) }));
+    if (req.postedAfter) {
+      const cutoff = req.postedAfter.getTime();
+      dated = dated.filter(d => !d.at || d.at.getTime() >= cutoff);
+    }
+    return dated.sort((a, b) => (b.at?.getTime() ?? 0) - (a.at?.getTime() ?? 0));
+  };
+  // "Recent N" means the newest N a follower can see; trials ride along on
+  // tab stats only (no Reel page: they are never shown or scored).
+  const visible = merged.filter(r => r.surface !== 'trial');
+  const trials = byRecency(merged.filter(r => r.surface === 'trial'));
+  const kept = byRecency(visible).slice(0, Math.max(0, req.limit));
 
   const hydrateN = Math.min(kept.length, req.hydrate ?? kept.length);
   const items: NormalizedVideo[] = [];
@@ -546,14 +673,22 @@ export async function fetchCreatorReels(
     }
     items.push(normalizeReel(r, media, page.profile, username));
   }
+  for (const { r } of trials) items.push(normalizeReel(r, null, page.profile, username));
 
-  if (page.hasNextPage && req.limit > page.reels.length && !req.postedAfter) {
+  if ((page.hasNextPage || grid?.hasNextPage) && req.limit > visible.length && !req.postedAfter) {
     notices.push(`[info] Instagram serves only the latest ${INSTAGRAM_TAB_PAGE_SIZE} Reels without login — older Reels of @${username} are not reachable`);
   }
   if (missed) {
     notices.push(`[info] ${missed} of ${hydrateN} Reel pages did not load; those rows carry tab stats only (no caption, approximate date)`);
   }
-  return { items, rawCount: page.reels.length, notices };
+  if (trials.length) {
+    notices.push(`[info] ${trials.length} trial Reel${trials.length === 1 ? '' : 's'} of @${username} (shown only to non-followers, not on the profile) kept out of the feed and baselines`);
+  }
+  const noViews = kept.filter(k => k.r.surface === 'grid').length;
+  if (noViews) {
+    notices.push(`[info] Instagram shows no view count logged out for ${noViews} of @${username}'s profile Reels — they are scored on likes`);
+  }
+  return { items, rawCount: merged.length, notices };
 }
 
 /** The media object for one Reel URL, with retries. */
@@ -572,5 +707,5 @@ export async function fetchReelMedia(
 }
 
 export function estimateInstagramScrapeBytes(limit: number, hydrate: number): number {
-  return ESTIMATED_IG_TAB_BYTES + Math.min(Math.max(0, limit), hydrate, INSTAGRAM_TAB_PAGE_SIZE) * ESTIMATED_IG_REEL_PAGE_BYTES;
+  return ESTIMATED_IG_TAB_BYTES + ESTIMATED_IG_GRID_BYTES + Math.min(Math.max(0, limit), hydrate, INSTAGRAM_TAB_PAGE_SIZE) * ESTIMATED_IG_REEL_PAGE_BYTES;
 }
