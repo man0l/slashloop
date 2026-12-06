@@ -24,8 +24,17 @@ export interface NormalizedVideo {
   transcriptSource: 'captions' | 'asr' | 'none';
   /** TikTok sound when the scrape included musicMeta / music. */
   sound: { id: string; title: string; author: string } | null;
+  /**
+   * An Instagram trial Reel: shown only to non-followers, never on the
+   * profile (SLA-1850). Stored hidden, like a baseline sample, and kept out of
+   * baselines and scores. `raw` carries TRIAL_RAW_MARK for the scoring reads.
+   */
+  trial?: boolean;
   raw: any;
 }
+
+/** How a trial Reel reads in a stored rawJson (`raw.surface === 'trial'`). */
+export const TRIAL_RAW_MARK = '"surface":"trial"';
 
 // ---------------------------------------------------------------------------
 // Helpers

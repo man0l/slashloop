@@ -6,6 +6,7 @@ import { controlEnabled } from './lib/worker-control.js';
 import { CREDIT_COSTS, creditBalance } from './lib/credits.js';
 import { errorMessage } from './lib/error-detail.js';
 import { retryTransientD1 } from './lib/retry-d1.js';
+import { TRIAL_RAW_MARK } from './normalizers.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -35,16 +36,36 @@ export function formatNumber(n: number): string {
   return n.toLocaleString();
 }
 
+/** What a video is ranked on. Views, unless Instagram hid them (SLA-1850). */
+export type ScoreMetric = 'views' | 'likes';
+
+/**
+ * Logged out, Instagram serves no view count for a Reel that is only on the
+ * profile grid (src/lib/scrapers/instagram-web.ts), so it is stored with
+ * views 0 and its real likes. No Reel has likes without a play, so that pair
+ * reads as "views unknown", and a creator with any such Reel is ranked on
+ * likes: a median mixing the two would mean nothing.
+ */
+export function viewsUnknown(v: { platform: string; views: number; likes: number }): boolean {
+  return v.platform === 'reels' && v.views === 0 && v.likes > 0;
+}
+
+/** Baseline floors. At a ~5% like rate, 25 likes sits level with 500 views. */
+const METRIC_FLOOR: Record<ScoreMetric, number> = { views: 500, likes: 25 };
+
+/** Trial Reels never enter a baseline or a score (src/normalizers.ts trial). */
+const NOT_TRIAL = { NOT: { rawJson: { contains: TRIAL_RAW_MARK } } };
+
 export function isTooFresh(postedAt: Date): boolean {
   const cutoff = subHours(new Date(), 48);
   return new Date(postedAt) > cutoff;
 }
 
-function trimmedMedian(values: number[]): number {
-  if (values.length === 0) return 500; // floor
+function trimmedMedian(values: number[], floor = METRIC_FLOOR.views): number {
+  if (values.length === 0) return floor;
   if (values.length <= 2) {
     const avg = values.reduce((a, b) => a + b, 0) / values.length;
-    return Math.max(500, avg);
+    return Math.max(floor, avg);
   }
 
   // Drop top and bottom 10%
@@ -52,14 +73,14 @@ function trimmedMedian(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const trimmed = sorted.slice(dropCount, sorted.length - dropCount);
 
-  if (trimmed.length === 0) return Math.max(500, sorted[Math.floor(sorted.length / 2)]);
+  if (trimmed.length === 0) return Math.max(floor, sorted[Math.floor(sorted.length / 2)]);
 
   const mid = Math.floor(trimmed.length / 2);
   const median = trimmed.length % 2 !== 0
     ? trimmed[mid]
     : (trimmed[mid - 1] + trimmed[mid]) / 2;
 
-  return Math.max(500, median); // floor of 500
+  return Math.max(floor, median);
 }
 
 // ---------------------------------------------------------------------------
@@ -185,6 +206,7 @@ export async function computeCreatorBaseline(
   const where: any = {
     creatorHandle,
     platform,
+    ...NOT_TRIAL,
   };
 
   const videos = await db.video.findMany({
@@ -240,14 +262,14 @@ export async function computeCreatorBaseline(
 // computeSearchBatchBaseline
 // ---------------------------------------------------------------------------
 
-export function computeSearchBatchBaseline(views: number[]): number {
-  if (views.length === 0) return 500;
+export function computeSearchBatchBaseline(views: number[], floor = METRIC_FLOOR.views): number {
+  if (views.length === 0) return floor;
   const sorted = [...views].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   const median = sorted.length % 2 !== 0
     ? sorted[mid]
     : (sorted[mid - 1] + sorted[mid]) / 2;
-  return Math.max(500, median);
+  return Math.max(floor, median);
 }
 
 // ---------------------------------------------------------------------------
@@ -261,8 +283,9 @@ export function computeSearchBatchBaseline(views: number[]): number {
 // and pooler-hostile (the Supabase pooler resets idle connections mid-batch).
 export async function computeCreatorBaselinesBatch(
   creators: { handle: string; platform: string }[],
-): Promise<Map<string, { medianViews: number; sampleSize: number }>> {
-  const result = new Map<string, { medianViews: number; sampleSize: number }>();
+): Promise<Map<string, { medianViews: number; sampleSize: number; metric?: ScoreMetric }>> {
+  // `medianViews` is a median of likes when `metric` is 'likes'.
+  const result = new Map<string, { medianViews: number; sampleSize: number; metric?: ScoreMetric }>();
   if (creators.length === 0) return result;
 
   const handles = [...new Set(creators.map(c => c.handle))];
@@ -270,26 +293,35 @@ export async function computeCreatorBaselinesBatch(
 
   // Chunked: D1 caps bound parameters at ~100 and a big refresh can hold
   // up to videoLimit (200) distinct creators.
-  const rows: Array<{ creatorHandle: string; platform: string; views: number; postedAt: Date }> = [];
+  const rows: Array<{ creatorHandle: string; platform: string; views: number; likes: number; postedAt: Date }> = [];
   await chunked(handles, async (chunk) => {
     const part = await db.video.findMany({
-      where: { creatorHandle: { in: chunk }, platform: { in: platforms } },
-      select: { creatorHandle: true, platform: true, views: true, postedAt: true },
+      where: { creatorHandle: { in: chunk }, platform: { in: platforms }, ...NOT_TRIAL },
+      select: { creatorHandle: true, platform: true, views: true, likes: true, postedAt: true },
     });
     rows.push(...part);
   });
 
-  const groups = new Map<string, { handle: string; platform: string; vids: { views: number; postedAt: Date }[] }>();
+  const groups = new Map<string, { handle: string; platform: string; vids: typeof rows }>();
   for (const r of rows) {
     const key = `${r.creatorHandle}__${r.platform}`;
     if (!groups.has(key)) groups.set(key, { handle: r.creatorHandle, platform: r.platform, vids: [] });
-    groups.get(key)!.vids.push({ views: r.views, postedAt: r.postedAt });
+    groups.get(key)!.vids.push(r);
   }
 
   const persisted: Array<{ creatorHandle: string; platform: string; medianViews: number; sampleSize: number }> = [];
   for (const [, g] of groups) {
     g.vids.sort((a, b) => +b.postedAt - +a.postedAt);
     const sample = g.vids.slice(0, 20); // last 20 by recency
+    if (sample.some(viewsUnknown)) {
+      // Ranked on likes. Not persisted: Baseline.medianViews is shown to
+      // users as a view count.
+      const likes = sample.map(v => v.likes).filter(n => n > 0);
+      result.set(`${g.handle}__${g.platform}`, {
+        medianViews: trimmedMedian(likes, METRIC_FLOOR.likes), sampleSize: likes.length, metric: 'likes',
+      });
+      continue;
+    }
     const medianViews = trimmedMedian(sample.map(v => v.views));
     result.set(`${g.handle}__${g.platform}`, { medianViews, sampleSize: sample.length });
     persisted.push({ creatorHandle: g.handle, platform: g.platform, medianViews, sampleSize: sample.length });
@@ -360,21 +392,24 @@ export function scoreVideo(
    * confidence check costs nothing — no extra query, no scrape, no credits.
    */
   creatorFollowers?: number | null,
+  /** 'likes': `views` and `baseline` are like counts (see viewsUnknown). */
+  metric: ScoreMetric = 'views',
 ): ScoreResult {
   const outlierScore = Math.round((views / baseline) * 10) / 10;
   const formattedViews = formatNumber(views);
-  const formattedBaseline = formatNumber(baseline);
+  const formattedBaseline = `${formatNumber(baseline)}${metric === 'likes' ? ' likes' : ''}`;
+  const unit = ` ${metric}`;
 
   let explanation: string;
   if (scoreType === 'actual') {
     if (outlierScore >= 5) {
-      explanation = `🚀 OUTLIER — ${formattedViews} views vs. this creator's typical ~${formattedBaseline} — ${outlierScore}x their normal performance`;
+      explanation = `🚀 OUTLIER — ${formattedViews}${unit} vs. this creator's typical ~${formattedBaseline} — ${outlierScore}x their normal performance`;
     } else if (outlierScore >= 2) {
-      explanation = `📈 Above average — ${formattedViews} views vs. this creator's typical ~${formattedBaseline} — ${outlierScore}x their normal performance`;
+      explanation = `📈 Above average — ${formattedViews}${unit} vs. this creator's typical ~${formattedBaseline} — ${outlierScore}x their normal performance`;
     } else if (outlierScore >= 1) {
-      explanation = `📊 Normal range — ${formattedViews} views vs. this creator's typical ~${formattedBaseline} — ${outlierScore}x their normal performance`;
+      explanation = `📊 Normal range — ${formattedViews}${unit} vs. this creator's typical ~${formattedBaseline} — ${outlierScore}x their normal performance`;
     } else {
-      explanation = `📉 Below average — ${formattedViews} views vs. this creator's typical ~${formattedBaseline} — ${outlierScore}x their normal performance`;
+      explanation = `📉 Below average — ${formattedViews}${unit} vs. this creator's typical ~${formattedBaseline} — ${outlierScore}x their normal performance`;
     }
   } else {
     // baseline here is the source/batch median (see batchScoreVideos), not the
@@ -385,11 +420,12 @@ export function scoreVideo(
     // large account posting normally into a niche hashtag scores in the
     // hundreds. Presenting that with the same 🚀 language as a real breakout is
     // how the product ended up ranking a 1.3x video second overall.
-    const ratio = creatorFollowers && creatorFollowers > 0 ? views / creatorFollowers : null;
+    // Reach needs views; a like count says nothing about it.
+    const ratio = metric === 'views' && creatorFollowers && creatorFollowers > 0 ? views / creatorFollowers : null;
 
     if (ratio !== null && ratio < UNDER_REACH_RATIO) {
       explanation =
-        `⚠️ Unverified — ${formattedViews} views is ${outlierScore}x this source's median of `
+        `⚠️ Unverified — ${formattedViews}${unit} is ${outlierScore}x this source's median of `
         + `~${formattedBaseline}, but this creator has ${formatNumber(creatorFollowers!)} followers, so the `
         + `video reached FEWER people than follow them. That is normal performance for an account this size, `
         + `not a breakout — the high multiple reflects the hashtag being small. `
@@ -397,7 +433,7 @@ export function scoreVideo(
     } else {
       const reach = ratio !== null ? ` (reached ${Math.round(ratio * 10) / 10}x their follower count)` : '';
       explanation =
-        `📊 Estimated score — ${formattedViews} views vs. this source's median of ~${formattedBaseline} — `
+        `📊 Estimated score — ${formattedViews}${unit} vs. this source's median of ~${formattedBaseline} — `
         + `${outlierScore}x (limited creator history)${reach}`;
     }
   }
@@ -790,13 +826,14 @@ export async function batchScoreVideos(sourceId: string): Promise<ScoreResult[]>
   // Only the fields scoring reads — this used to pull every full Video row
   // (transcript, rawJson, ...) per source per rescore.
   const videos = await db.video.findMany({
-    where: { sourceId },
+    where: { sourceId, ...NOT_TRIAL },
     orderBy: { postedAt: 'desc' },
     select: {
       id: true,
       creatorHandle: true,
       platform: true,
       views: true,
+      likes: true,
       postedAt: true,
       creatorFollowers: true,
     },
@@ -804,6 +841,16 @@ export async function batchScoreVideos(sourceId: string): Promise<ScoreResult[]>
 
   const source = await db.source.findUnique({ where: { id: sourceId } });
   const workspaceId = source?.workspaceId;
+
+  // A trial Reel scored before it was recognised keeps its Score row, and
+  // every outlier list reads Score. Drop those; best-effort, like baselines.
+  if (source?.platform === 'reels') {
+    await db.score.deleteMany({
+      where: { video: { sourceId, rawJson: { contains: TRIAL_RAW_MARK } } },
+    }).catch((err) => {
+      console.warn(`[scoring] trial score cleanup failed for source ${sourceId}: ${errorMessage(err)}`);
+    });
+  }
 
   // Group by creator (handle+platform carried on the group — TikTok handles
   // commonly contain underscores, so we never re-parse the key back out).
@@ -821,15 +868,21 @@ export async function batchScoreVideos(sourceId: string): Promise<ScoreResult[]>
   const batch = await computeCreatorBaselinesBatch(
     [...creatorGroups.values()].map(g => ({ handle: g.handle, platform: g.platform })),
   );
-  const baselines = new Map<string, { median: number; sampleSize: number }>();
-  for (const [key] of creatorGroups) {
+  const baselines = new Map<string, { median: number; sampleSize: number; metric: ScoreMetric }>();
+  for (const [key, g] of creatorGroups) {
     const info = batch.get(key) ?? { medianViews: 500, sampleSize: 0 };
-    baselines.set(key, { median: info.medianViews, sampleSize: info.sampleSize });
+    const metric: ScoreMetric = info.metric === 'likes' || g.videos.some(viewsUnknown) ? 'likes' : 'views';
+    // A views median cannot rank a likes metric: fall back to the source's.
+    const own = (info.metric ?? 'views') === metric;
+    baselines.set(key, { median: info.medianViews, sampleSize: own ? info.sampleSize : 0, metric });
   }
 
   // Source-level median: what "normal" looks like in this scrape/source.
   // Used when a creator has too little history for a meaningful personal baseline.
-  const sourceBatchBaseline = computeSearchBatchBaseline(videos.map(v => v.views));
+  const sourceBatchBaseline: Record<ScoreMetric, number> = {
+    views: computeSearchBatchBaseline(videos.map(v => v.views)),
+    likes: computeSearchBatchBaseline(videos.map(v => v.likes).filter(n => n > 0), METRIC_FLOOR.likes),
+  };
 
   // Score each video — compute ALL results first, then persist in one shot.
   // SQLite (D1): the whole page goes out as ~N/18 chunky INSERT..ON CONFLICT
@@ -838,16 +891,18 @@ export async function batchScoreVideos(sourceId: string): Promise<ScoreResult[]>
   const results: ScoreResult[] = [];
   for (const video of videos) {
     const key = `${video.creatorHandle}__${video.platform}`;
-    const baselineInfo = baselines.get(key) ?? { median: 500, sampleSize: 0 };
+    const baselineInfo = baselines.get(key) ?? { median: 500, sampleSize: 0, metric: 'views' as ScoreMetric };
 
     // actual  = enough creator history → score vs that creator's trimmed median
     // estimated = thin history → score vs THIS SOURCE's view median so hashtag/
     // keyword discovery still ranks true niche outliers (not a wall of 1.0x).
     const scoreType: 'actual' | 'estimated' =
       baselineInfo.sampleSize >= CREATOR_BASELINE_MIN_SAMPLE ? 'actual' : 'estimated';
+    const { metric } = baselineInfo;
     const baseline =
-      scoreType === 'actual' ? baselineInfo.median : sourceBatchBaseline;
-    const scored = scoreVideo(video.id, video.views, baseline, scoreType, video.creatorFollowers);
+      scoreType === 'actual' ? baselineInfo.median : sourceBatchBaseline[metric];
+    const value = metric === 'likes' ? video.likes : video.views;
+    const scored = scoreVideo(video.id, value, baseline, scoreType, video.creatorFollowers, metric);
 
     if (isTooFresh(video.postedAt)) {
       // Still compute the ratio so a 72k-view photo post is not a fake 0x

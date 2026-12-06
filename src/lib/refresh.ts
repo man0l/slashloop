@@ -34,7 +34,7 @@ import { resolveRefreshPlan, type RefreshPlan } from './refresh-policy.js';
 import { canonicalKey } from './canonical-query.js';
 import { infoNote } from './refresh-notes.js';
 import { markPhase } from './job-phases.js';
-import type { NormalizedVideo } from '../normalizers.js';
+import { TRIAL_RAW_MARK, type NormalizedVideo } from '../normalizers.js';
 
 /**
  * Videos posted before this cutoff are scraped (and billed — Apify already
@@ -165,11 +165,16 @@ export interface StoredVideoStats {
  * otherwise), and the baseline-sample flag flip counts as a change.
  */
 export function videoStatsChanged(
-  existing: StoredVideoStats,
+  existing: StoredVideoStats & { rawJson?: string | null },
   nv: NormalizedVideo,
   isBaselineOnly: boolean,
 ): boolean {
-  if (!isBaselineOnly && existing.isBaselineSample) return true;
+  if (nv.trial) {
+    if (!existing.isBaselineSample) return true;
+  } else if (!isBaselineOnly && existing.isBaselineSample) {
+    return true;
+  }
+  if (trialMarkChanged(existing.rawJson, nv)) return true;
   if (
     existing.views !== nv.views
     || existing.likes !== nv.likes
@@ -190,6 +195,34 @@ export function videoStatsChanged(
     }
   }
   return false;
+}
+
+/** The stored row's trial tag disagrees with the scrape's (SLA-1850). */
+function trialMarkChanged(rawJson: string | null | undefined, nv: NormalizedVideo): boolean {
+  return Boolean(rawJson?.includes(TRIAL_RAW_MARK)) !== Boolean(nv.trial);
+}
+
+/**
+ * Update payload for a row the scrape saw again. A trial Reel stays hidden
+ * whatever the source; a graduated one is promoted like a baseline sample,
+ * and its rawJson is rewritten so scoring stops reading it as a trial.
+ */
+function videoUpdateData(
+  existing: { rawJson: string | null },
+  nv: NormalizedVideo,
+  isBaselineOnly: boolean,
+): Record<string, unknown> {
+  return {
+    views: nv.views,
+    likes: nv.likes,
+    comments: nv.comments,
+    shares: nv.shares,
+    saves: nv.saves,
+    creatorFollowers: nv.creatorFollowers,
+    ...(nv.sound?.id ? { soundId: nv.sound.id, soundTitle: nv.sound.title, soundAuthor: nv.sound.author } : {}),
+    ...(nv.trial ? { isBaselineSample: true } : isBaselineOnly ? {} : { isBaselineSample: false }),
+    ...(trialMarkChanged(existing.rawJson, nv) ? { rawJson: JSON.stringify(nv.raw) } : {}),
+  };
 }
 
 /**
@@ -300,16 +333,7 @@ export async function applyScrapeItems(opts: {
       }
       await db.video.update({
         where: { id: existing.id },
-        data: {
-          views: nv.views,
-          likes: nv.likes,
-          comments: nv.comments,
-          shares: nv.shares,
-          saves: nv.saves,
-          creatorFollowers: nv.creatorFollowers,
-          ...(nv.sound?.id ? { soundId: nv.sound.id, soundTitle: nv.sound.title, soundAuthor: nv.sound.author } : {}),
-          ...(isBaselineOnly ? {} : { isBaselineSample: false }),
-        } as any,
+        data: videoUpdateData(existing, nv, isBaselineOnly) as any,
       });
       updatedVideos++;
       skippedKnown++;
@@ -344,7 +368,7 @@ export async function applyScrapeItems(opts: {
           soundTitle: nv.sound?.title ?? null,
           soundAuthor: nv.sound?.author ?? null,
           rawJson: JSON.stringify(nv.raw),
-          isBaselineSample: isBaselineOnly,
+          isBaselineSample: isBaselineOnly || Boolean(nv.trial),
         } as any,
         select: { id: true },
       });
@@ -377,16 +401,7 @@ export async function applyScrapeItems(opts: {
       }
       await db.video.update({
         where: { id: raced.id },
-        data: {
-          views: nv.views,
-          likes: nv.likes,
-          comments: nv.comments,
-          shares: nv.shares,
-          saves: nv.saves,
-          creatorFollowers: nv.creatorFollowers,
-          ...(nv.sound?.id ? { soundId: nv.sound.id, soundTitle: nv.sound.title, soundAuthor: nv.sound.author } : {}),
-          ...(isBaselineOnly ? {} : { isBaselineSample: false }),
-        } as any,
+        data: videoUpdateData(raced, nv, isBaselineOnly) as any,
       });
       updatedVideos++;
       skippedKnown++;
@@ -397,7 +412,7 @@ export async function applyScrapeItems(opts: {
     }
 
     newVideos++;
-    if (!isBaselineOnly) {
+    if (!isBaselineOnly && !nv.trial) {
       thumbTargets.push({
         videoId: created.id,
         platform: nv.platform,
