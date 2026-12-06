@@ -10,7 +10,7 @@
 
 import { db } from '../src/db.js';
 
-function publicCors(): Record<string, string> {
+export function publicCors(): Record<string, string> {
   // Intentionally open: this endpoint serves only allow-listed public
   // showcase rows (no auth, no user data). The strict origin allowlist in
   // src/lib/cors.ts stays for every credentialed route.
@@ -25,7 +25,7 @@ export async function OPTIONS(): Promise<Response> {
   return new Response(null, { status: 204, headers: publicCors() });
 }
 
-function showcaseWorkspaceIds(): string[] {
+export function showcaseWorkspaceIds(): string[] {
   // No extra worker var (Free plan caps at 64): the default workspace is
   // baked in, overridable via SHOWCASE_WORKSPACE_IDS if that ever changes.
   return (process.env.SHOWCASE_WORKSPACE_IDS ?? 'cf7b725d-6063-461c-ad64-c83c9abab8c9')
