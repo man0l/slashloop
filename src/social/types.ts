@@ -213,6 +213,7 @@ export interface SocialIntegrationRow {
   default_board_id?: string | null;
   /** Unix seconds of the last handle/name/avatar re-read from the platform; NULL = never. */
   profile_synced_at?: number | null;
+  profile_sync_misses?: number;
 }
 
 export interface SocialRotationRow {

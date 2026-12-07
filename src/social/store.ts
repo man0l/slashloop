@@ -133,6 +133,23 @@ export async function updateIntegrationProfile(id: string, account: AccountProfi
   await rawBatch([syncedStatement(id, now), ...(profile ? [profile] : [])]);
 }
 
+/** Profile reads that return nothing usable back off: daily after the first, weekly after that.
+ *  Returns the new consecutive-miss count. The next sync is pushed out by stamping
+ *  profile_synced_at into the future (due = stamp < now - PROFILE_SYNC_SECONDS). */
+export const PROFILE_BACKOFF_SECONDS = [24 * 3600, 7 * 24 * 3600];
+
+export async function markProfileUnusable(id: string, misses: number, now = nowSeconds()): Promise<number> {
+  const next = misses + 1;
+  const delay = PROFILE_BACKOFF_SECONDS[Math.min(next, PROFILE_BACKOFF_SECONDS.length) - 1];
+  await rawBatch([
+    {
+      sql: 'UPDATE social_integrations SET profile_synced_at = ?2, profile_sync_misses = ?3 WHERE id = ?1',
+      params: [id, now + delay - PROFILE_SYNC_SECONDS, next],
+    },
+  ]);
+  return next;
+}
+
 /** The profile read failed — still stamp it, so the sync moves on and retries next interval. */
 export async function markProfileSynced(id: string, now = nowSeconds()): Promise<void> {
   await rawBatch([syncedStatement(id, now)]);
@@ -154,7 +171,7 @@ function profileStatement(id: string, account: AccountProfile, now: number): Raw
   if (!usableProfile(account)) return undefined;
   return {
     sql: `UPDATE social_integrations
-          SET profile = ?3, name = ?4, picture = COALESCE(?5, picture), profile_synced_at = ?6
+          SET profile = ?3, name = ?4, picture = COALESCE(?5, picture), profile_synced_at = ?6, profile_sync_misses = 0
           WHERE id = ?1 AND internal_id = ?2`,
     params: [id, account.internalId, account.profile, account.name, account.picture ?? null, now],
   };

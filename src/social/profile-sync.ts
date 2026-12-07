@@ -7,7 +7,8 @@
 // Rides the social cron tick (api/cron/social.ts) like the metrics sync: one
 // LIMIT query that returns zero rows between due syncs, a couple of platform
 // calls when one is due. A failed read never flags the account — publishing
-// and the refresh scan own that — it just retries the next interval.
+// and the refresh scan own that — it just retries the next interval — backing off to daily, then weekly, while
+// the platform keeps returning no usable profile (SLA-1855).
 
 import { createRegistry, getProvider } from './registry.js';
 import * as store from './store.js';
@@ -40,12 +41,19 @@ export async function socialProfileSyncTick(
     }
     try {
       const account = await provider.fetchProfile(cfg, integration.token);
-      await store.updateIntegrationProfile(integration.id, account, now);
-      if (account.internalId !== integration.internal_id || !store.usableProfile(account)) {
+      const mismatch = account.internalId !== integration.internal_id;
+      if (mismatch || !store.usableProfile(account)) {
+        // Nothing to relabel from — back off (daily, then weekly) rather than
+        // re-reading and warning every interval; warn only on the first miss.
+        const misses = await store.markProfileUnusable(integration.id, integration.profile_sync_misses ?? 0, now);
         report.failed++;
-        console.warn(`[social] profile sync for ${integration.provider} ${integration.id}: platform returned no usable profile for this account`);
+        const why = mismatch ? 'token resolves to a different account id' : 'profile has no handle/name beyond the platform id';
+        const line = `[social] profile sync for ${integration.provider} ${integration.id}: platform returned no usable profile for this account (${why}; miss ${misses})`;
+        if (misses === 1) console.warn(line);
+        else console.info(line);
         continue;
       }
+      await store.updateIntegrationProfile(integration.id, account, now);
       report.synced++;
       if (account.profile !== integration.profile || account.name !== integration.name) {
         report.renamed++;

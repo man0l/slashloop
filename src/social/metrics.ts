@@ -14,13 +14,16 @@
 // platform reports deleted twice in a row (an hour apart, so a lagging replica
 // on a fresh upload cannot trip it) is frozen the same way (SLA-1810).
 //
+// A post whose stats the app may not read (Facebook #10) keeps its counters
+// and is retried daily as metrics_unavailable, quietly.
+//
 // A failed sync — or a stale read whose views went backwards — keeps the last
 // counters and retries on the normal cadence; a credential failure flags the
 // account exactly like the publish path does.
 
 import { createRegistry, getProvider } from './registry.js';
 import * as store from './store.js';
-import { isAuthFailure, isPostGone, isSubrequestLimit, RefreshTokenError } from './errors.js';
+import { isAuthFailure, isMetricsUnavailable, isPostGone, isSubrequestLimit, RefreshTokenError } from './errors.js';
 import { METRIC_KEYS } from './types.js';
 import type { MetricKey, MetricsContext, PostMetrics, SocialConfig, SocialIntegrationRow, SocialPostRow, SocialProvider } from './types.js';
 
@@ -31,6 +34,8 @@ const HOUR = 60 * MINUTE;
 export const METRICS_WINDOW = 30 * 24 * HOUR;
 /** metrics_error of a post the platform did not find once; a second miss freezes it. */
 const NOT_FOUND = 'Not found on the platform';
+/** metrics_error prefix of a post the app has no permission to read; it is retried daily so it heals once Meta grants access. */
+const UNAVAILABLE = 'metrics_unavailable';
 const DELETED = 'Deleted on the platform — stats frozen at the last sync';
 
 /** Seconds until the next sync for a post `ageSeconds` after publishing. */
@@ -60,6 +65,8 @@ export interface MetricsReport {
   failed: number;
   /** The platform no longer has the post: first miss rechecked, second frozen. */
   gone: number;
+  /** The app lacks the permission to read the post's stats — retried daily. */
+  unavailable: number;
 }
 
 export async function socialMetricsTick(cfg: SocialConfig, options: MetricsTickOptions = {}): Promise<MetricsReport> {
@@ -67,7 +74,7 @@ export async function socialMetricsTick(cfg: SocialConfig, options: MetricsTickO
   const registry = createRegistry(cfg);
   const providers = [...registry.values()].filter((p) => typeof p.fetchMetrics === 'function').map((p) => p.identifier);
   const due = await store.postsDueForMetrics(providers, options.limit ?? 6, now);
-  const report: MetricsReport = { due: due.length, synced: 0, stale: 0, failed: 0, gone: 0 };
+  const report: MetricsReport = { due: due.length, synced: 0, stale: 0, failed: 0, gone: 0, unavailable: 0 };
   if (!due.length) return report;
 
   const integrations = new Map<string, SocialIntegrationRow | undefined>();
@@ -112,6 +119,14 @@ export async function socialMetricsTick(cfg: SocialConfig, options: MetricsTickO
         console.info(`[social] metrics ${post.provider} post ${post.id}: not found on the platform${confirmed ? ', frozen' : ', rechecking in 1h'}`);
         updates.push(confirmed ? { id: post.id, error: DELETED, nextAt: null } : { id: post.id, error: NOT_FOUND, nextAt: nextAt === null ? null : now + HOUR });
         report.gone++;
+        continue;
+      }
+      if (isMetricsUnavailable(err)) {
+        // A permission the app lacks, not a fault: cool down to daily, log once.
+        const first = !post.metrics_error?.startsWith(UNAVAILABLE);
+        if (first) console.info(`[social] metrics ${post.provider} post ${post.id}: unavailable (app permission missing), retrying daily`);
+        updates.push({ id: post.id, error: `${UNAVAILABLE}: ${(err as Error).message.slice(0, 160)}`, nextAt: nextAt === null ? null : now + 24 * HOUR });
+        report.unavailable++;
         continue;
       }
       const message = (err as Error).message || 'metrics sync failed';
