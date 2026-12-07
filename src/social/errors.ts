@@ -67,6 +67,16 @@ export function isPostGone(err: unknown): boolean {
   return err instanceof BadBodyError && !(err instanceof TransientProviderError) && GONE_DETAIL.test(err.detail ?? '');
 }
 
+// Facebook code 10: the app lacks `pages_read_user_content` / Page Public
+// Content Access, so reads of a Page's posts are refused for every post until
+// Meta grants it. Not a credential failure — the account still publishes.
+const METRICS_UNAVAILABLE = /\(#10\)|pages_read_user_content|Page Public Content Access/i;
+
+/** True when a metrics read was refused for a missing app permission. */
+export function isMetricsUnavailable(err: unknown): boolean {
+  return err instanceof ReconnectError && METRICS_UNAVAILABLE.test(err.message);
+}
+
 const TRANSIENT_MESSAGE = /too many subrequests|subrequest|network (connection|error)|fetch failed|timed? ?out|timeout|temporarily unavailable|ECONNRESET|ETIMEDOUT/i;
 
 /** True when an error carries no information about token validity. Guards

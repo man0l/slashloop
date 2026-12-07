@@ -7,6 +7,7 @@ import { socialProfileSyncTick } from './profile-sync.js';
 import { TransientProviderError } from './errors.js';
 import { PROFILE_SYNC_SECONDS } from './store.js';
 import { InstagramProvider } from './providers/instagram.js';
+import { FacebookProvider } from './providers/facebook.js';
 import { YouTubeProvider } from './providers/youtube.js';
 import type { SocialIntegrationRow } from './types.js';
 
@@ -31,6 +32,7 @@ beforeEach(() => {
   // The real migrations, so the test also proves the SQL applies.
   db.exec(readFileSync(new URL('../../prisma/d1-migrations/0005_social_scheduler.sql', import.meta.url), 'utf8'));
   db.exec(readFileSync(new URL('../../prisma/d1-migrations/0034_social_profile_sync.sql', import.meta.url), 'utf8'));
+  db.exec(readFileSync(new URL('../../prisma/d1-migrations/0035_social_profile_sync_misses.sql', import.meta.url), 'utf8'));
   setActiveClient({} as never, async (statements) =>
     statements.map((st) => db.query(st.sql).all(...((st.params ?? []) as never[])) as unknown[]),
   );
@@ -139,13 +141,43 @@ describe('socialProfileSyncTick', () => {
     }
   });
 
+  test('no usable profile backs off daily then weekly, warns once, and recovers', async () => {
+    seed('fb', 'facebook', '178', 'oldhandle', null);
+    const fetchProfile = spyOn(InstagramProvider.prototype, 'fetchProfile');
+    const fb = spyOn(FacebookProvider.prototype, 'fetchProfile').mockResolvedValue({ internalId: '178', name: 'Page', profile: '178' });
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    const info = spyOn(console, 'info').mockImplementation(() => {});
+    const dueAt = (t: number) => socialProfileSyncTick({}, { nowSeconds: t }).then((r) => r.due);
+    try {
+      expect(await dueAt(NOW)).toBe(1);
+      expect(row('fb').profile_sync_misses).toBe(1);
+      expect(await dueAt(NOW + PROFILE_SYNC_SECONDS + 1)).toBe(0);
+      expect(await dueAt(NOW + 24 * 3600 + 1)).toBe(1);
+      expect(row('fb').profile_sync_misses).toBe(2);
+      expect(await dueAt(NOW + 24 * 3600 + 1 + 6 * 24 * 3600)).toBe(0);
+      expect(await dueAt(NOW + 24 * 3600 + 1 + 7 * 24 * 3600 + 1)).toBe(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(info).toHaveBeenCalledTimes(2);
+      expect(row('fb').profile).toBe('oldhandle');
+
+      fb.mockResolvedValue({ internalId: '178', name: 'Real Page', profile: 'realpage' });
+      await socialProfileSyncTick({}, { nowSeconds: NOW + 40 * 24 * 3600 });
+      expect(row('fb')).toMatchObject({ profile: 'realpage', profile_sync_misses: 0 });
+    } finally {
+      fetchProfile.mockRestore();
+      fb.mockRestore();
+      warn.mockRestore();
+      info.mockRestore();
+    }
+  });
+
   test('a profile for another account is stamped but not stored, so it does not stay due', async () => {
     seed('ig', 'instagram', '178', 'oldhandle', null);
     const spy = spyOn(InstagramProvider.prototype, 'fetchProfile').mockResolvedValue({ internalId: '999', name: 'X', profile: 'x' });
     try {
       const report = await socialProfileSyncTick({}, { nowSeconds: NOW });
       expect(report.failed).toBe(1);
-      expect([row('ig').profile, row('ig').profile_synced_at]).toEqual(['oldhandle', NOW]);
+      expect([row('ig').profile, row('ig').profile_synced_at]).toEqual(['oldhandle', NOW + 24 * 3600 - PROFILE_SYNC_SECONDS]);
     } finally {
       spy.mockRestore();
     }

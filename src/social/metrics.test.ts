@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { setActiveClient } from '../store.js';
 import { METRICS_WINDOW, metricsInterval, nextMetricsAt, socialMetricsTick } from './metrics.js';
 import { groupRows, listCalendar } from './posting.js';
-import { BadBodyError, PostGoneError, RefreshTokenError } from './errors.js';
+import { BadBodyError, PostGoneError, ReconnectError, RefreshTokenError } from './errors.js';
 import { markPublished } from './store.js';
 import { YouTubeProvider } from './providers/youtube.js';
 import { TikTokProvider } from './providers/tiktok.js';
@@ -107,7 +107,7 @@ describe('socialMetricsTick', () => {
     const fetchMetrics = spyOn(YouTubeProvider.prototype, 'fetchMetrics').mockResolvedValue({ views: 1234, likes: 56, comments: 7 });
     try {
       const report = await socialMetricsTick({}, { nowSeconds: NOW, limit: 10 });
-      expect(report).toEqual({ due: 3, synced: 3, stale: 0, failed: 0, gone: 0 });
+      expect(report).toEqual({ due: 3, synced: 3, stale: 0, failed: 0, gone: 0, unavailable: 0 });
       expect(row('fresh')).toMatchObject({ views: 1234, likes: 56, comments: 7, shares: null, saves: null, metrics_synced_at: NOW, metrics_next_at: NOW + 600 });
       expect(row('mid').metrics_next_at).toBe(NOW + H);
       expect(row('old').metrics_next_at).toBe(NOW + 24 * H);
@@ -186,7 +186,7 @@ describe('socialMetricsTick', () => {
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const report = await socialMetricsTick({}, { nowSeconds: NOW });
-      expect(report).toEqual({ due: 2, synced: 1, stale: 0, failed: 1, gone: 0 });
+      expect(report).toEqual({ due: 2, synced: 1, stale: 0, failed: 1, gone: 0, unavailable: 0 });
       expect(refresh).toHaveBeenCalledTimes(1);
       expect(row('b').views).toBe(99);
       expect(row('a')).toMatchObject({ views: 10, metrics_error: 'quota exceeded', metrics_next_at: NOW + 600 });
@@ -209,7 +209,7 @@ describe('socialMetricsTick', () => {
     const info = spyOn(console, 'info').mockImplementation(() => {});
     try {
       const report = await socialMetricsTick({}, { nowSeconds: NOW });
-      expect(report).toEqual({ due: 3, synced: 2, stale: 1, failed: 0, gone: 0 });
+      expect(report).toEqual({ due: 3, synced: 2, stale: 1, failed: 0, gone: 0, unavailable: 0 });
       expect(row('drop')).toMatchObject({ views: 6, likes: 1, metrics_synced_at: 1, metrics_error: null, metrics_next_at: NOW + 600 });
       // Zero on a never-synced post is a real zero; other counters may still fall.
       expect(row('first')).toMatchObject({ views: 0, metrics_synced_at: NOW });
@@ -230,7 +230,7 @@ describe('deleted and old posts (SLA-1810)', () => {
     insertPublished('young', 'youtube', NOW - 29 * 24 * H, NOW - 2);
     const fetchMetrics = spyOn(YouTubeProvider.prototype, 'fetchMetrics').mockResolvedValue({ views: 50 });
     try {
-      expect(await socialMetricsTick({}, { nowSeconds: NOW })).toEqual({ due: 2, synced: 2, stale: 0, failed: 0, gone: 0 });
+      expect(await socialMetricsTick({}, { nowSeconds: NOW })).toEqual({ due: 2, synced: 2, stale: 0, failed: 0, gone: 0, unavailable: 0 });
       expect(row('old')).toMatchObject({ views: 50, metrics_next_at: null });
       expect(row('young').metrics_next_at).toBe(NOW + 24 * H);
       expect((await socialMetricsTick({}, { nowSeconds: NOW + 400 * 24 * H })).due).toBe(1);
@@ -246,7 +246,7 @@ describe('deleted and old posts (SLA-1810)', () => {
     const fetchMetrics = spyOn(YouTubeProvider.prototype, 'fetchMetrics').mockRejectedValue(new PostGoneError());
     const info = spyOn(console, 'info').mockImplementation(() => {});
     try {
-      expect(await socialMetricsTick({}, { nowSeconds: NOW })).toEqual({ due: 1, synced: 0, stale: 0, failed: 0, gone: 1 });
+      expect(await socialMetricsTick({}, { nowSeconds: NOW })).toEqual({ due: 1, synced: 0, stale: 0, failed: 0, gone: 1, unavailable: 0 });
       expect(row('del')).toMatchObject({ views: 300, likes: 4, metrics_synced_at: 1, metrics_next_at: NOW + H, metrics_error: 'Not found on the platform' });
 
       await socialMetricsTick({}, { nowSeconds: NOW + H });
@@ -402,5 +402,41 @@ describe('calendar account', () => {
     const byId = Object.fromEntries(groups[0].posts.map((p) => [p.id, p.account]));
     expect(byId.a).toEqual({ id: 'yt', name: 'Slashloop', profile: 'slashloop', picture: 'https://cdn/p.jpg', lane: 'jenny' });
     expect(byId.b).toEqual({ id: 'tt', name: null, profile: null, picture: null, lane: null });
+  });
+});
+
+describe('metrics_unavailable (Facebook #10, SLA-1855)', () => {
+  beforeEach(() => db.run('UPDATE social_integrations SET token_expires_at = ?', [NOW + 1000 * 24 * H]));
+  const PERM = "(#10) This endpoint requires the 'pages_read_user_content' permission or the 'Page Public Content Access' feature.";
+
+  test('a missing-permission read cools down to daily, logs once, and heals on success', async () => {
+    insertPublished('p', 'youtube', NOW - 5 * 24 * H, NOW - 1);
+    const fetchMetrics = spyOn(YouTubeProvider.prototype, 'fetchMetrics').mockRejectedValueOnce(new ReconnectError(PERM)).mockRejectedValueOnce(new ReconnectError(PERM)).mockResolvedValue({ views: 7 });
+    const info = spyOn(console, 'info').mockImplementation(() => {});
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(await socialMetricsTick({}, { nowSeconds: NOW })).toEqual({ due: 1, synced: 0, stale: 0, failed: 0, gone: 0, unavailable: 1 });
+      expect(row('p').metrics_next_at).toBe(NOW + 24 * H);
+      expect(row('p').metrics_error).toStartWith('metrics_unavailable: (#10)');
+
+      await socialMetricsTick({}, { nowSeconds: NOW + 24 * H });
+      expect(row('p').metrics_next_at).toBe(NOW + 48 * H);
+      expect(info).toHaveBeenCalledTimes(1);
+      expect(warn).not.toHaveBeenCalled();
+
+      await socialMetricsTick({}, { nowSeconds: NOW + 48 * H });
+      expect(row('p')).toMatchObject({ views: 7, metrics_error: null });
+    } finally {
+      fetchMetrics.mockRestore();
+      info.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  test('only the #10 permission error is classified; other reconnect errors are not', async () => {
+    const { isMetricsUnavailable } = await import('./errors.js');
+    expect(isMetricsUnavailable(new ReconnectError(PERM))).toBe(true);
+    expect(isMetricsUnavailable(new ReconnectError('(#200) Requires pages_manage_posts'))).toBe(false);
+    expect(isMetricsUnavailable(new Error(PERM))).toBe(false);
   });
 });
