@@ -23,6 +23,8 @@ export interface CalendarGroup {
    *  then queued-until, then fully PUBLISHED; DRAFT groups report 'draft' and
    *  all-MANUAL groups (the user posts them by hand) 'posted_manually'. */
   state: 'queued' | 'processing' | 'published' | 'error' | 'draft' | 'scrubbing' | 'posted_manually';
+  /** Found on the account, posted outside Slashloop (src/social/discovery.ts). */
+  discovered?: true;
   posts: Array<{
     id: string;
     provider: ProviderId;
@@ -58,6 +60,7 @@ export function groupRows(rows: SocialPostRow[]): CalendarGroup[] {
         content: row.content ?? '',
         media: safeMedia(row.media),
         state: 'queued',
+        ...(socialStore.isDiscovered(row.settings) ? { discovered: true as const } : {}),
         posts: [],
       };
       byGroup.set(groupId, group);

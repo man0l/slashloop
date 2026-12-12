@@ -147,6 +147,7 @@ function presentGroup(group: CalendarGroup) {
   return {
     groupId: group.groupId,
     state: group.state,
+    ...(group.discovered ? { discovered: true } : {}),
     publishAt: iso(group.publishDate),
     content: group.content,
     media: group.media.map((m) => ({ type: m.type, url: m.url, ...(m.alt ? { alt: m.alt } : {}), ...(m.thumbnail ? { thumbnail: m.thumbnail } : {}) })),
@@ -657,7 +658,7 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
     'list_social_posts',
     'List scheduled and published social posts in a time range, plus all drafts. from/to are ISO 8601 with an offset; default is now → 30 days ahead. '
       + 'Each post group has a groupId (use for reschedule/delete), aggregate state (draft, queued, processing, published, error, scrubbing, posted_manually), '
-      + 'publishAt, caption, media and one entry per account with its own state, releaseUrl and error. Includes teammates\' posts shared through a workspace. '
+      + 'publishAt, caption, media and one entry per account with its own state, releaseUrl and error. `discovered: true` marks a post made on the account outside Slashloop, found and tracked automatically. Includes teammates\' posts shared through a workspace. '
       + `Returns at most \`limit\` groups per list (default ${LIST_DEFAULT_LIMIT}), earliest first; when more match, \`truncated\` gives the omitted count and \`nextFrom\` `
       + '(pass it as `from` to read the next page). Narrow with `state` and `lane` instead of paging when you can. Free.',
     {

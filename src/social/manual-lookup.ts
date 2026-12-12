@@ -9,7 +9,9 @@
 //   - no usable link → a post whose caption (or YouTube title) starts like
 //     ours, published in a window around the planned time (closest wins). This is also how
 //     Instagram's automatic share to Threads is found for the Threads row.
-// A platform id another row of the account already holds is never taken.
+// A platform id another row of the account already holds is never taken —
+// except by a row discovery.ts imported for a post made outside Slashloop:
+// the MANUAL row adopts it (one row per post, metrics history kept).
 //
 // Rides the social cron tick (api/cron/social.ts, */2). Retry cadence decays
 // with the time since the planned publish time (an auto-share can land a
@@ -23,7 +25,7 @@ import * as store from './store.js';
 import { isSubrequestLimit } from './errors.js';
 import { postShortcode } from './links.js';
 import { withFreshToken } from './metrics.js';
-import type { ProviderId, RecentPost, SocialConfig, SocialIntegrationRow } from './types.js';
+import type { ProviderId, RecentPost, SocialConfig, SocialIntegrationRow, SocialPostRow } from './types.js';
 
 const MINUTE = 60;
 const HOUR = 60 * MINUTE;
@@ -31,7 +33,7 @@ const HOUR = 60 * MINUTE;
 /** Rows older than this (past their planned time) are no longer looked up. */
 export const LOOKUP_WINDOW = 30 * 24 * HOUR;
 /** Caption matches must be published within [planned − before, planned + after]. */
-const MATCH_BEFORE = 24 * HOUR;
+export const MATCH_BEFORE = 24 * HOUR;
 const MATCH_AFTER = 72 * HOUR;
 /** Compared caption prefix, and the shortest prefix that counts as a match. */
 const CAPTION_PREFIX = 40;
@@ -82,6 +84,27 @@ export function matchRecentPost(
   return hits[0] ?? null;
 }
 
+/** The account's held platform ids (store.takenReleaseIds), updated as rows
+ *  are resolved within a tick. */
+export type HeldIds = Awaited<ReturnType<typeof store.takenReleaseIds>>;
+
+/** Match one MANUAL row against the account's listing and write the outcome:
+ *  a free post promotes the row; a post discovery.ts already imported is
+ *  adopted (the imported row joins this row's group, this row goes). */
+export async function resolveManual(post: SocialPostRow, recent: RecentPost[], ids: HeldIds, now: number): Promise<boolean> {
+  const hit = matchRecentPost(post.provider, recent, { releaseUrl: post.release_url, publishDate: post.publish_date, caption: post.content ?? '' }, ids.held);
+  if (!hit) return false;
+  const imported = ids.discovered.get(hit.id);
+  if (imported) {
+    await store.adoptDiscovered(post.id, imported, now);
+    ids.discovered.delete(hit.id);
+  } else {
+    await store.markManualFound(post.id, hit.id, hit.permalink, hit.publishedAt, now);
+  }
+  ids.held.add(hit.id);
+  return true;
+}
+
 export interface ManualLookupOptions {
   /** Max rows looked up per tick (shares the cron's subrequest budget). */
   limit?: number;
@@ -106,7 +129,7 @@ export async function socialManualLookupTick(cfg: SocialConfig, options: ManualL
   // One listing per account per tick, however many of its rows are due.
   const integrations = new Map<string, SocialIntegrationRow | undefined>();
   const recent = new Map<string, RecentPost[]>();
-  const taken = new Map<string, Set<string>>();
+  const taken = new Map<string, HeldIds>();
 
   for (const post of due) {
     const nextAt = now + lookupInterval(Math.max(0, now - post.publish_date));
@@ -127,12 +150,8 @@ export async function socialManualLookupTick(cfg: SocialConfig, options: ManualL
           ),
         );
       }
-      if (!taken.has(integration.id)) taken.set(integration.id, await store.takenReleaseIds(integration.id));
-      const held = taken.get(integration.id)!;
-      const hit = matchRecentPost(post.provider, recent.get(integration.id)!, { releaseUrl: post.release_url, publishDate: post.publish_date, caption: post.content ?? '' }, held);
-      if (hit) {
-        await store.markManualFound(post.id, hit.id, hit.permalink, hit.publishedAt, now);
-        held.add(hit.id);
+      if (!taken.has(integration.id)) taken.set(integration.id, await store.takenReleaseIds(integration.id, recent.get(integration.id)!.map((p) => p.id)));
+      if (await resolveManual(post, recent.get(integration.id)!, taken.get(integration.id)!, now)) {
         report.found++;
       } else {
         await store.saveLookupMiss(post.id, `Not found on ${provider.name} yet`, nextAt);

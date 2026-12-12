@@ -619,12 +619,60 @@ export async function manualPostsDueForLookup(providers: string[], limit: number
   );
 }
 
-/** Platform ids already held by the account's rows — never matched twice. */
-export async function takenReleaseIds(integrationId: string): Promise<Set<string>> {
-  const found = rows<{ release_id: string }>(
-    await rawBatch([{ sql: 'SELECT release_id FROM social_posts WHERE integration_id = ?1 AND release_id IS NOT NULL', params: [integrationId] }]),
+/** Platform ids already held by the account's rows — never matched twice.
+ *  `discovered` maps the ids held by rows discovery.ts imported to their row
+ *  id: a MANUAL row that matches one adopts it (adoptDiscovered) instead. */
+export async function takenReleaseIds(integrationId: string, releaseIds: string[]): Promise<{ held: Set<string>; discovered: Map<string, string> }> {
+  const held = new Set<string>();
+  const discovered = new Map<string, string>();
+  if (!releaseIds.length) return { held, discovered };
+  // Only the listed ids (≤ 50, one listing): social_posts_integration_release_idx
+  // reads those rows, not every post the account ever had.
+  const list = releaseIds.map((_, i) => `?${i + 2}`).join(', ');
+  const found = rows<{ id: string; release_id: string; settings: string | null }>(
+    await rawBatch([
+      { sql: `SELECT id, release_id, settings FROM social_posts WHERE integration_id = ?1 AND release_id IN (${list})`, params: [integrationId, ...releaseIds] },
+    ]),
   );
-  return new Set(found.map((r) => r.release_id));
+  for (const r of found) {
+    if (isDiscovered(r.settings)) discovered.set(r.release_id, r.id);
+    else held.add(r.release_id);
+  }
+  return { held, discovered };
+}
+
+/** True for a row discovery.ts imported (settings.discovered). */
+export function isDiscovered(settings: string | null | undefined): boolean {
+  if (!settings) return false;
+  try {
+    return (JSON.parse(settings) as { discovered?: unknown })?.discovered === true;
+  } catch {
+    return false;
+  }
+}
+
+/** A MANUAL row whose post discovery.ts already imported: the imported row
+ *  (with its metrics history) joins the MANUAL row's group and takes its
+ *  owner and settings, and the MANUAL row goes — one row per post. Nothing
+ *  happens if the MANUAL row was re-marked or deleted meanwhile. */
+export async function adoptDiscovered(manualId: string, discoveredId: string, now = nowSeconds()): Promise<void> {
+  const pending = `SELECT 1 FROM social_posts WHERE id = ?2 AND state = 'MANUAL' AND release_id IS NULL`;
+  await rawBatch([
+    {
+      sql: `UPDATE social_posts SET
+              group_id = (SELECT group_id FROM social_posts WHERE id = ?2),
+              owner_id = (SELECT owner_id FROM social_posts WHERE id = ?2),
+              settings = (SELECT settings FROM social_posts WHERE id = ?2),
+              updated_at = ?3
+            WHERE id = ?1 AND EXISTS (${pending})`,
+      params: [discoveredId, manualId, now],
+    },
+    // Only once the imported row really joined its group (it may have been deleted meanwhile).
+    {
+      sql: "DELETE FROM social_posts WHERE id = ?1 AND state = 'MANUAL' AND release_id IS NULL AND group_id IN (SELECT group_id FROM social_posts WHERE id = ?2)",
+      params: [manualId, discoveredId],
+    },
+  ]);
 }
 
 /** Found on the platform: the row becomes PUBLISHED with the real id and
@@ -649,6 +697,74 @@ export async function saveLookupMiss(id: string, message: string, nextAt: number
       params: [id, nextAt, message.slice(0, 300)],
     },
   ]);
+}
+
+// ── own-post discovery (discovery.ts) ──────────────────────────────────────
+
+/** Healthy accounts whose listing is due, never-run first, then most overdue. */
+export async function integrationsDueForDiscovery(providers: string[], limit: number, now = nowSeconds()): Promise<SocialIntegrationRow[]> {
+  if (!providers.length) return [];
+  const list = providers.map((_, i) => `?${i + 3}`).join(', ');
+  return rows<SocialIntegrationRow>(
+    await rawBatch([
+      {
+        sql: `SELECT * FROM social_integrations
+              WHERE refresh_needed = 0 AND disabled = 0 AND COALESCE(discovery_next_at, 0) <= ?1 AND provider IN (${list})
+              ORDER BY COALESCE(discovery_next_at, 0) ASC LIMIT ?2`,
+        params: [now, limit, ...providers],
+      },
+    ]),
+  );
+}
+
+/** The account's MANUAL rows still without a platform id, planned in [from, to]. */
+export async function pendingManualPosts(integrationId: string, from: number, to: number): Promise<SocialPostRow[]> {
+  return rows<SocialPostRow>(
+    await rawBatch([
+      {
+        sql: `SELECT * FROM social_posts
+              WHERE integration_id = ?1 AND state = 'MANUAL' AND release_id IS NULL AND publish_date >= ?2 AND publish_date <= ?3
+              ORDER BY publish_date ASC`,
+        params: [integrationId, from, to],
+      },
+    ]),
+  );
+}
+
+export interface DiscoveredPost {
+  id: string;
+  groupId: string;
+  releaseId: string;
+  releaseUrl: string;
+  publishedAt: number;
+  content: string;
+}
+
+/** Posts found on the account that no row holds: one PUBLISHED group each,
+ *  first metrics sync due now. The NOT EXISTS keeps a concurrent publish or
+ *  lookup that took the id meanwhile from getting a twin. */
+export async function insertDiscoveredPosts(integration: SocialIntegrationRow, posts: DiscoveredPost[], now = nowSeconds()): Promise<void> {
+  if (!posts.length) return;
+  await rawBatch(
+    posts.map((p) => ({
+      sql: `INSERT INTO social_posts
+              (id, group_id, owner_id, integration_id, provider, state, publish_date, content, settings, media, release_id, release_url,
+               published_at, metrics_next_at, attempts, created_at, updated_at)
+            SELECT ?1, ?2, ?3, ?4, ?5, 'PUBLISHED', ?6, ?7, '{"discovered":true}', '[]', ?8, ?9, ?6, ?10, 0, ?10, ?10
+            WHERE NOT EXISTS (SELECT 1 FROM social_posts WHERE integration_id = ?4 AND release_id = ?8)`,
+      params: [p.id, p.groupId, integration.owner_id, integration.id, integration.provider, p.publishedAt, p.content, p.releaseId, p.releaseUrl, now],
+    })),
+  );
+}
+
+/** A listing ran: posts up to `cursor` are settled; list again at `nextAt`. */
+export async function markDiscovered(id: string, cursor: number, nextAt: number): Promise<void> {
+  await rawBatch([{ sql: 'UPDATE social_integrations SET discovery_cursor = ?2, discovery_next_at = ?3 WHERE id = ?1', params: [id, cursor, nextAt] }]);
+}
+
+/** The listing failed: keep the cursor (nothing is skipped), retry at `nextAt`. */
+export async function markDiscoveryFailed(id: string, nextAt: number): Promise<void> {
+  await rawBatch([{ sql: 'UPDATE social_integrations SET discovery_next_at = ?2 WHERE id = ?1', params: [id, nextAt] }]);
 }
 
 export async function deleteGroup(ownerId: string, groupId: string): Promise<GroupWriteResult & { deleted: number }> {

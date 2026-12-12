@@ -1,0 +1,95 @@
+// Own-post discovery (SLA-1899) — a post the user makes on a connected account
+// outside Slashloop (straight in the Instagram app, no Slashloop row at all)
+// had no row, so the metrics sync never read it and the stats never counted
+// it. This phase lists each account's latest posts through the platform's own
+// API (the same recentPosts listing manual-lookup.ts uses; no scraping) and:
+//
+//   1. resolves the account's pending MANUAL rows first (resolveManual), so a
+//      post the user planned in Slashloop lands on its own row, not a twin;
+//   2. imports every other post no row holds as a PUBLISHED row of its own
+//      group (settings.discovered = true), first metrics sync due now.
+//
+// Only posts published after the account's discovery_cursor are imported
+// (the first run backfills LOOKUP_WINDOW), so an import the user deletes is
+// not brought back. Posts younger than GRACE wait for the next run: the engine
+// may be between the platform's publish call and writing the id to its row.
+//
+// Rides the social cron tick (api/cron/social.ts, */2) after the manual
+// lookup: a couple of accounts per tick, each every DISCOVERY_INTERVAL.
+
+import { createRegistry, getProvider } from './registry.js';
+import * as store from './store.js';
+import { isSubrequestLimit } from './errors.js';
+import { withFreshToken } from './metrics.js';
+import { LOOKUP_WINDOW, MATCH_BEFORE, resolveManual } from './manual-lookup.js';
+import type { SocialConfig } from './types.js';
+
+const MINUTE = 60;
+
+/** How often each account is listed. */
+export const DISCOVERY_INTERVAL = 30 * MINUTE;
+/** Posts younger than this are left for the next run. */
+export const DISCOVERY_GRACE = 10 * MINUTE;
+
+export interface DiscoveryOptions {
+  /** Max accounts listed per tick (shares the cron's subrequest budget). */
+  limit?: number;
+  nowSeconds?: number;
+}
+
+export interface DiscoveryReport {
+  due: number;
+  /** Posts made outside Slashloop, now tracked. */
+  imported: number;
+  /** MANUAL rows resolved against the listing. */
+  matched: number;
+  failed: number;
+}
+
+export async function socialDiscoveryTick(cfg: SocialConfig, options: DiscoveryOptions = {}): Promise<DiscoveryReport> {
+  const now = options.nowSeconds ?? Math.floor(Date.now() / 1000);
+  const registry = createRegistry(cfg);
+  const providers = [...registry.values()].filter((p) => typeof p.recentPosts === 'function').map((p) => p.identifier);
+  const due = await store.integrationsDueForDiscovery(providers, options.limit ?? 2, now);
+  const report: DiscoveryReport = { due: due.length, imported: 0, matched: 0, failed: 0 };
+
+  for (const integration of due) {
+    const provider = getProvider(registry, integration.provider);
+    try {
+      const recent = await withFreshToken(provider, cfg, integration, now, (token) =>
+        provider.recentPosts!({ token, integration: { internalId: integration.internal_id, profile: integration.profile ?? '' } }),
+      );
+      const ids = await store.takenReleaseIds(integration.id, recent.map((p) => p.id));
+
+      for (const post of await store.pendingManualPosts(integration.id, now - LOOKUP_WINDOW, now + MATCH_BEFORE)) {
+        if (await resolveManual(post, recent, ids, now)) report.matched++;
+      }
+
+      const since = integration.discovery_cursor ?? now - LOOKUP_WINDOW;
+      const until = now - DISCOVERY_GRACE;
+      const fresh = recent.filter((p) => p.publishedAt > since && p.publishedAt <= until && !ids.held.has(p.id) && !ids.discovered.has(p.id));
+      await store.insertDiscoveredPosts(
+        integration,
+        fresh.map((p) => ({
+          id: crypto.randomUUID(),
+          groupId: crypto.randomUUID(),
+          releaseId: p.id,
+          releaseUrl: p.permalink,
+          publishedAt: p.publishedAt,
+          content: p.title || p.text,
+        })),
+        now,
+      );
+      await store.markDiscovered(integration.id, Math.max(since, until), now + DISCOVERY_INTERVAL);
+      report.imported += fresh.length;
+      if (fresh.length) console.log(`[social] discovered ${fresh.length} ${integration.provider} post(s) on @${integration.profile ?? integration.id}`);
+    } catch (err) {
+      // Invocation fetch cap: every later call fails too — the rest stay due.
+      if (isSubrequestLimit(err)) break;
+      report.failed++;
+      console.warn(`[social] discovery ${integration.provider} ${integration.id}: ${(err as Error).message || 'listing failed'}`);
+      await store.markDiscoveryFailed(integration.id, now + DISCOVERY_INTERVAL);
+    }
+  }
+  return report;
+}

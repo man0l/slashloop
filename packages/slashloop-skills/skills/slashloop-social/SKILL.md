@@ -37,6 +37,11 @@ workspace-scoped. OAuth connecting happens in the web app, never over MCP.
    Instagram/Threads/YouTube posts are then found on the account (by link, else
    caption or title and time — incl. Instagram's auto-share to Threads) and turn `published`, so
    their views count in `get_social_stats`; until then they add no views.
+   A post made on a connected Instagram/Threads/YouTube/Facebook account with no
+   Slashloop post at all is found too (each account is listed every ~30 min,
+   the first time back 30 days) and shows as its own `published` group with
+   `discovered: true`, tracked like any other. A `posted_manually` post created
+   later for it takes that post over instead of adding a second one.
    `list_social_posts` returns at most `limit` groups (default 50); narrow it with
    `state` (e.g. `["queued"]`) and `lane`, or page with `truncated.nextFrom`.
 
