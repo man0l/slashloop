@@ -30,6 +30,23 @@ export function youtubeTitleFromCaption(message: string): string {
   return firstLine.slice(0, TITLE_MAX);
 }
 
+const LANGUAGE_TAG = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
+
+/** settings.localizations → the Data API `localizations` object: translated
+ *  titles and descriptions keyed by BCP-47 tag (es, pt-PT, vi…). Entries with a
+ *  bad tag or no title are dropped; undefined when nothing usable is left. */
+export function youtubeLocalizations(value: unknown): Record<string, { title: string; description: string }> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out: Record<string, { title: string; description: string }> = {};
+  for (const [lang, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (!LANGUAGE_TAG.test(lang) || !entry || typeof entry !== 'object') continue;
+    const title = str((entry as Record<string, unknown>).title).trim().slice(0, TITLE_MAX);
+    if (!title) continue;
+    out[lang] = { title, description: str((entry as Record<string, unknown>).description).slice(0, 5000) };
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 export class YouTubeProvider implements SocialProvider {
   identifier: ProviderId = 'youtube';
   name = 'YouTube';
@@ -141,7 +158,14 @@ export class YouTubeProvider implements SocialProvider {
     const videoSize = await fetchMediaSize(media.url);
 
     const title = str(ctx.post.settings.title) || youtubeTitleFromCaption(ctx.post.message);
-    const session = await providerFetch(`${UPLOAD}?uploadType=resumable&part=snippet,status&notifySubscribers=true`, {
+    const localizations = youtubeLocalizations(ctx.post.settings.localizations);
+    // Localizations only count with a default language; English unless the post says otherwise.
+    const defaultLanguage = str(ctx.post.settings.defaultLanguage) || (localizations ? 'en' : '');
+    const defaultAudioLanguage = str(ctx.post.settings.defaultAudioLanguage) || defaultLanguage;
+    if (localizations && defaultLanguage) delete localizations[defaultLanguage];
+    const withLocalizations = !!localizations && Object.keys(localizations).length > 0;
+    const parts = withLocalizations ? 'snippet,status,localizations' : 'snippet,status';
+    const session = await providerFetch(`${UPLOAD}?uploadType=resumable&part=${parts}&notifySubscribers=true`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${ctx.token}`,
@@ -154,11 +178,13 @@ export class YouTubeProvider implements SocialProvider {
           title,
           description: ctx.post.message.slice(0, 5000),
           ...(Array.isArray(ctx.post.settings.tags) && ctx.post.settings.tags.length ? { tags: (ctx.post.settings.tags as string[]).slice(0, 15) } : {}),
+          ...(defaultLanguage ? { defaultLanguage, defaultAudioLanguage } : {}),
         },
         status: {
           privacyStatus: str(ctx.post.settings.privacy) || 'public',
           selfDeclaredMadeForKids: Boolean(ctx.post.settings.madeForKids),
         },
+        ...(withLocalizations ? { localizations } : {}),
       }),
       classify: this.classify,
     });
