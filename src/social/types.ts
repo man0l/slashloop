@@ -214,6 +214,10 @@ export interface SocialIntegrationRow {
   /** Unix seconds of the last handle/name/avatar re-read from the platform; NULL = never. */
   profile_synced_at?: number | null;
   profile_sync_misses?: number;
+  /** Own-post discovery (discovery.ts): publish time up to which the account's posts were
+   *  considered (NULL = never ran), and when it is listed next (NULL = due now). */
+  discovery_cursor?: number | null;
+  discovery_next_at?: number | null;
 }
 
 export interface SocialRotationRow {

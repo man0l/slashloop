@@ -10,6 +10,7 @@ export { visibleOwnerIds, managedOwnerIds } from './visibility.js';
 export { socialEngineTick, socialRefreshScan, type TickOptions, type TickReport, type RefreshReport } from './engine.js';
 export { socialManualLookupTick, lookupInterval, type ManualLookupReport } from './manual-lookup.js';
 export { socialProfileSyncTick, type ProfileSyncReport } from './profile-sync.js';
+export { socialDiscoveryTick, type DiscoveryReport } from './discovery.js';
 export { socialMetricsTick, metricsInterval, nextMetricsAt, type MetricsReport, type MetricsTickOptions } from './metrics.js';
 export * as socialStore from './store.js';
 export { setPostThumbnail, type SetThumbnailOutcome, type ThumbnailResult, type ThumbnailStatus } from './thumbnail.js';

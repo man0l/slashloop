@@ -10,13 +10,15 @@
 // cheaper than a separate daily cron. ?refresh=1 raises the scan limit for
 // a manual full pass.
 //
-// The manual-post lookup (src/social/manual-lookup.ts) runs before the
-// metrics sync, so a post it finds gets its first counters in the same tick.
+// The manual-post lookup (src/social/manual-lookup.ts) and the own-post
+// discovery (src/social/discovery.ts — posts made outside Slashloop) run
+// before the metrics sync, so a post they find gets its first counters in the
+// same tick.
 //
 // Last, the profile sync (src/social/profile-sync.ts) re-reads a couple of
 // accounts' handle/name/avatar so a renamed account relabels itself.
 
-import { socialEngineTick, socialManualLookupTick, socialMetricsTick, socialProfileSyncTick, socialRefreshScan } from '../../src/social/index.js';
+import { socialDiscoveryTick, socialEngineTick, socialManualLookupTick, socialMetricsTick, socialProfileSyncTick, socialRefreshScan } from '../../src/social/index.js';
 import { socialConfigFromEnv } from '../social.js';
 import { corsHeaders } from '../../src/lib/cors.js';
 
@@ -67,6 +69,18 @@ async function runTick(request: Request): Promise<Response> {
     lookup = { due: 0, found: 0, missing: 0, failed: 0, error: message };
   }
 
+  // Posts made on the account outside Slashloop: import them so they are
+  // tracked too. Same isolation.
+  let discovery: { due: number; imported: number; matched: number; failed: number; error?: string };
+  try {
+    discovery = await socialDiscoveryTick(socialConfigFromEnv(), { limit: url.searchParams.get('discover') === '1' ? 10 : 2 });
+    if (discovery.due > 0) console.log(`[social] discovery: ${JSON.stringify(discovery)}`);
+  } catch (err) {
+    const message = (err as Error).message || 'discovery failed';
+    console.error(`[social] discovery failed: ${message}`);
+    discovery = { due: 0, imported: 0, matched: 0, failed: 0, error: message };
+  }
+
   // Metrics sync for published posts (calendar views). Same isolation: a
   // platform or D1 failure here never 500s a tick that already published.
   let metrics: { due: number; synced: number; failed: number; error?: string };
@@ -91,11 +105,12 @@ async function runTick(request: Request): Promise<Response> {
   }
 
   console.log(`[social] tick: ${JSON.stringify(report)}`);
-  return json(200, { ...report, refresh, lookup, metrics, profiles }, request);
+  return json(200, { ...report, refresh, lookup, discovery, metrics, profiles }, request);
 }
 
 /** GET /api/cron/social            → engine tick + bounded refresh scan
  *  GET /api/cron/social?refresh=1  → same, with a wider refresh scan
+ *  GET /api/cron/social?discover=1 → same, listing more accounts for own posts
  *  GET /api/cron/social?profiles=1 → same, with a wider profile sync */
 export async function GET(request: Request): Promise<Response> {
   return runTick(request);
