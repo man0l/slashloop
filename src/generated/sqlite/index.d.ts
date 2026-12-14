@@ -3608,6 +3608,17 @@ export namespace Prisma {
     email: string | null
     createdAt: Date | null
     updatedAt: Date | null
+    attrSource: string | null
+    attrMedium: string | null
+    attrCampaign: string | null
+    attrContent: string | null
+    attrTerm: string | null
+    attrLandingPath: string | null
+    attrReferrer: string | null
+    attrCtaPath: string | null
+    attrCtaContent: string | null
+    attrTouchedAt: Date | null
+    attrAt: Date | null
   }
 
   export type UserMaxAggregateOutputType = {
@@ -3615,6 +3626,17 @@ export namespace Prisma {
     email: string | null
     createdAt: Date | null
     updatedAt: Date | null
+    attrSource: string | null
+    attrMedium: string | null
+    attrCampaign: string | null
+    attrContent: string | null
+    attrTerm: string | null
+    attrLandingPath: string | null
+    attrReferrer: string | null
+    attrCtaPath: string | null
+    attrCtaContent: string | null
+    attrTouchedAt: Date | null
+    attrAt: Date | null
   }
 
   export type UserCountAggregateOutputType = {
@@ -3622,6 +3644,17 @@ export namespace Prisma {
     email: number
     createdAt: number
     updatedAt: number
+    attrSource: number
+    attrMedium: number
+    attrCampaign: number
+    attrContent: number
+    attrTerm: number
+    attrLandingPath: number
+    attrReferrer: number
+    attrCtaPath: number
+    attrCtaContent: number
+    attrTouchedAt: number
+    attrAt: number
     _all: number
   }
 
@@ -3631,6 +3664,17 @@ export namespace Prisma {
     email?: true
     createdAt?: true
     updatedAt?: true
+    attrSource?: true
+    attrMedium?: true
+    attrCampaign?: true
+    attrContent?: true
+    attrTerm?: true
+    attrLandingPath?: true
+    attrReferrer?: true
+    attrCtaPath?: true
+    attrCtaContent?: true
+    attrTouchedAt?: true
+    attrAt?: true
   }
 
   export type UserMaxAggregateInputType = {
@@ -3638,6 +3682,17 @@ export namespace Prisma {
     email?: true
     createdAt?: true
     updatedAt?: true
+    attrSource?: true
+    attrMedium?: true
+    attrCampaign?: true
+    attrContent?: true
+    attrTerm?: true
+    attrLandingPath?: true
+    attrReferrer?: true
+    attrCtaPath?: true
+    attrCtaContent?: true
+    attrTouchedAt?: true
+    attrAt?: true
   }
 
   export type UserCountAggregateInputType = {
@@ -3645,6 +3700,17 @@ export namespace Prisma {
     email?: true
     createdAt?: true
     updatedAt?: true
+    attrSource?: true
+    attrMedium?: true
+    attrCampaign?: true
+    attrContent?: true
+    attrTerm?: true
+    attrLandingPath?: true
+    attrReferrer?: true
+    attrCtaPath?: true
+    attrCtaContent?: true
+    attrTouchedAt?: true
+    attrAt?: true
     _all?: true
   }
 
@@ -3725,6 +3791,17 @@ export namespace Prisma {
     email: string
     createdAt: Date
     updatedAt: Date
+    attrSource: string | null
+    attrMedium: string | null
+    attrCampaign: string | null
+    attrContent: string | null
+    attrTerm: string | null
+    attrLandingPath: string | null
+    attrReferrer: string | null
+    attrCtaPath: string | null
+    attrCtaContent: string | null
+    attrTouchedAt: Date | null
+    attrAt: Date | null
     _count: UserCountAggregateOutputType | null
     _min: UserMinAggregateOutputType | null
     _max: UserMaxAggregateOutputType | null
@@ -3749,6 +3826,17 @@ export namespace Prisma {
     email?: boolean
     createdAt?: boolean
     updatedAt?: boolean
+    attrSource?: boolean
+    attrMedium?: boolean
+    attrCampaign?: boolean
+    attrContent?: boolean
+    attrTerm?: boolean
+    attrLandingPath?: boolean
+    attrReferrer?: boolean
+    attrCtaPath?: boolean
+    attrCtaContent?: boolean
+    attrTouchedAt?: boolean
+    attrAt?: boolean
   }, ExtArgs["result"]["user"]>
 
   export type UserSelectCreateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
@@ -3756,6 +3844,17 @@ export namespace Prisma {
     email?: boolean
     createdAt?: boolean
     updatedAt?: boolean
+    attrSource?: boolean
+    attrMedium?: boolean
+    attrCampaign?: boolean
+    attrContent?: boolean
+    attrTerm?: boolean
+    attrLandingPath?: boolean
+    attrReferrer?: boolean
+    attrCtaPath?: boolean
+    attrCtaContent?: boolean
+    attrTouchedAt?: boolean
+    attrAt?: boolean
   }, ExtArgs["result"]["user"]>
 
   export type UserSelectUpdateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
@@ -3763,6 +3862,17 @@ export namespace Prisma {
     email?: boolean
     createdAt?: boolean
     updatedAt?: boolean
+    attrSource?: boolean
+    attrMedium?: boolean
+    attrCampaign?: boolean
+    attrContent?: boolean
+    attrTerm?: boolean
+    attrLandingPath?: boolean
+    attrReferrer?: boolean
+    attrCtaPath?: boolean
+    attrCtaContent?: boolean
+    attrTouchedAt?: boolean
+    attrAt?: boolean
   }, ExtArgs["result"]["user"]>
 
   export type UserSelectScalar = {
@@ -3770,9 +3880,20 @@ export namespace Prisma {
     email?: boolean
     createdAt?: boolean
     updatedAt?: boolean
+    attrSource?: boolean
+    attrMedium?: boolean
+    attrCampaign?: boolean
+    attrContent?: boolean
+    attrTerm?: boolean
+    attrLandingPath?: boolean
+    attrReferrer?: boolean
+    attrCtaPath?: boolean
+    attrCtaContent?: boolean
+    attrTouchedAt?: boolean
+    attrAt?: boolean
   }
 
-  export type UserOmit<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetOmit<"id" | "email" | "createdAt" | "updatedAt", ExtArgs["result"]["user"]>
+  export type UserOmit<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetOmit<"id" | "email" | "createdAt" | "updatedAt" | "attrSource" | "attrMedium" | "attrCampaign" | "attrContent" | "attrTerm" | "attrLandingPath" | "attrReferrer" | "attrCtaPath" | "attrCtaContent" | "attrTouchedAt" | "attrAt", ExtArgs["result"]["user"]>
 
   export type $UserPayload<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
     name: "User"
@@ -3782,6 +3903,29 @@ export namespace Prisma {
       email: string
       createdAt: Date
       updatedAt: Date
+      attrSource: string | null
+      attrMedium: string | null
+      attrCampaign: string | null
+      attrContent: string | null
+      attrTerm: string | null
+      /**
+       * Path of the first page the visitor landed on, e.g. /tools/tiktok-scraper/.
+       */
+      attrLandingPath: string | null
+      /**
+       * External referrer host only, never a full URL.
+       */
+      attrReferrer: string | null
+      /**
+       * Tool page whose sign-up CTA was clicked (utm_medium of the CTA link).
+       */
+      attrCtaPath: string | null
+      attrCtaContent: string | null
+      /**
+       * When the first touch happened (client clock), not when it was reported.
+       */
+      attrTouchedAt: Date | null
+      attrAt: Date | null
     }, ExtArgs["result"]["user"]>
     composites: {}
   }
@@ -4209,6 +4353,17 @@ export namespace Prisma {
     readonly email: FieldRef<"User", 'String'>
     readonly createdAt: FieldRef<"User", 'DateTime'>
     readonly updatedAt: FieldRef<"User", 'DateTime'>
+    readonly attrSource: FieldRef<"User", 'String'>
+    readonly attrMedium: FieldRef<"User", 'String'>
+    readonly attrCampaign: FieldRef<"User", 'String'>
+    readonly attrContent: FieldRef<"User", 'String'>
+    readonly attrTerm: FieldRef<"User", 'String'>
+    readonly attrLandingPath: FieldRef<"User", 'String'>
+    readonly attrReferrer: FieldRef<"User", 'String'>
+    readonly attrCtaPath: FieldRef<"User", 'String'>
+    readonly attrCtaContent: FieldRef<"User", 'String'>
+    readonly attrTouchedAt: FieldRef<"User", 'DateTime'>
+    readonly attrAt: FieldRef<"User", 'DateTime'>
   }
     
 
@@ -34592,7 +34747,18 @@ export namespace Prisma {
     id: 'id',
     email: 'email',
     createdAt: 'createdAt',
-    updatedAt: 'updatedAt'
+    updatedAt: 'updatedAt',
+    attrSource: 'attrSource',
+    attrMedium: 'attrMedium',
+    attrCampaign: 'attrCampaign',
+    attrContent: 'attrContent',
+    attrTerm: 'attrTerm',
+    attrLandingPath: 'attrLandingPath',
+    attrReferrer: 'attrReferrer',
+    attrCtaPath: 'attrCtaPath',
+    attrCtaContent: 'attrCtaContent',
+    attrTouchedAt: 'attrTouchedAt',
+    attrAt: 'attrAt'
   };
 
   export type UserScalarFieldEnum = (typeof UserScalarFieldEnum)[keyof typeof UserScalarFieldEnum]
@@ -35075,6 +35241,17 @@ export namespace Prisma {
     email?: StringFilter<"User"> | string
     createdAt?: DateTimeFilter<"User"> | Date | string
     updatedAt?: DateTimeFilter<"User"> | Date | string
+    attrSource?: StringNullableFilter<"User"> | string | null
+    attrMedium?: StringNullableFilter<"User"> | string | null
+    attrCampaign?: StringNullableFilter<"User"> | string | null
+    attrContent?: StringNullableFilter<"User"> | string | null
+    attrTerm?: StringNullableFilter<"User"> | string | null
+    attrLandingPath?: StringNullableFilter<"User"> | string | null
+    attrReferrer?: StringNullableFilter<"User"> | string | null
+    attrCtaPath?: StringNullableFilter<"User"> | string | null
+    attrCtaContent?: StringNullableFilter<"User"> | string | null
+    attrTouchedAt?: DateTimeNullableFilter<"User"> | Date | string | null
+    attrAt?: DateTimeNullableFilter<"User"> | Date | string | null
   }
 
   export type UserOrderByWithRelationInput = {
@@ -35082,6 +35259,17 @@ export namespace Prisma {
     email?: SortOrder
     createdAt?: SortOrder
     updatedAt?: SortOrder
+    attrSource?: SortOrderInput | SortOrder
+    attrMedium?: SortOrderInput | SortOrder
+    attrCampaign?: SortOrderInput | SortOrder
+    attrContent?: SortOrderInput | SortOrder
+    attrTerm?: SortOrderInput | SortOrder
+    attrLandingPath?: SortOrderInput | SortOrder
+    attrReferrer?: SortOrderInput | SortOrder
+    attrCtaPath?: SortOrderInput | SortOrder
+    attrCtaContent?: SortOrderInput | SortOrder
+    attrTouchedAt?: SortOrderInput | SortOrder
+    attrAt?: SortOrderInput | SortOrder
   }
 
   export type UserWhereUniqueInput = Prisma.AtLeast<{
@@ -35092,6 +35280,17 @@ export namespace Prisma {
     email?: StringFilter<"User"> | string
     createdAt?: DateTimeFilter<"User"> | Date | string
     updatedAt?: DateTimeFilter<"User"> | Date | string
+    attrSource?: StringNullableFilter<"User"> | string | null
+    attrMedium?: StringNullableFilter<"User"> | string | null
+    attrCampaign?: StringNullableFilter<"User"> | string | null
+    attrContent?: StringNullableFilter<"User"> | string | null
+    attrTerm?: StringNullableFilter<"User"> | string | null
+    attrLandingPath?: StringNullableFilter<"User"> | string | null
+    attrReferrer?: StringNullableFilter<"User"> | string | null
+    attrCtaPath?: StringNullableFilter<"User"> | string | null
+    attrCtaContent?: StringNullableFilter<"User"> | string | null
+    attrTouchedAt?: DateTimeNullableFilter<"User"> | Date | string | null
+    attrAt?: DateTimeNullableFilter<"User"> | Date | string | null
   }, "id">
 
   export type UserOrderByWithAggregationInput = {
@@ -35099,6 +35298,17 @@ export namespace Prisma {
     email?: SortOrder
     createdAt?: SortOrder
     updatedAt?: SortOrder
+    attrSource?: SortOrderInput | SortOrder
+    attrMedium?: SortOrderInput | SortOrder
+    attrCampaign?: SortOrderInput | SortOrder
+    attrContent?: SortOrderInput | SortOrder
+    attrTerm?: SortOrderInput | SortOrder
+    attrLandingPath?: SortOrderInput | SortOrder
+    attrReferrer?: SortOrderInput | SortOrder
+    attrCtaPath?: SortOrderInput | SortOrder
+    attrCtaContent?: SortOrderInput | SortOrder
+    attrTouchedAt?: SortOrderInput | SortOrder
+    attrAt?: SortOrderInput | SortOrder
     _count?: UserCountOrderByAggregateInput
     _max?: UserMaxOrderByAggregateInput
     _min?: UserMinOrderByAggregateInput
@@ -35112,6 +35322,17 @@ export namespace Prisma {
     email?: StringWithAggregatesFilter<"User"> | string
     createdAt?: DateTimeWithAggregatesFilter<"User"> | Date | string
     updatedAt?: DateTimeWithAggregatesFilter<"User"> | Date | string
+    attrSource?: StringNullableWithAggregatesFilter<"User"> | string | null
+    attrMedium?: StringNullableWithAggregatesFilter<"User"> | string | null
+    attrCampaign?: StringNullableWithAggregatesFilter<"User"> | string | null
+    attrContent?: StringNullableWithAggregatesFilter<"User"> | string | null
+    attrTerm?: StringNullableWithAggregatesFilter<"User"> | string | null
+    attrLandingPath?: StringNullableWithAggregatesFilter<"User"> | string | null
+    attrReferrer?: StringNullableWithAggregatesFilter<"User"> | string | null
+    attrCtaPath?: StringNullableWithAggregatesFilter<"User"> | string | null
+    attrCtaContent?: StringNullableWithAggregatesFilter<"User"> | string | null
+    attrTouchedAt?: DateTimeNullableWithAggregatesFilter<"User"> | Date | string | null
+    attrAt?: DateTimeNullableWithAggregatesFilter<"User"> | Date | string | null
   }
 
   export type WorkspaceWhereInput = {
@@ -37251,6 +37472,17 @@ export namespace Prisma {
     email: string
     createdAt?: Date | string
     updatedAt?: Date | string
+    attrSource?: string | null
+    attrMedium?: string | null
+    attrCampaign?: string | null
+    attrContent?: string | null
+    attrTerm?: string | null
+    attrLandingPath?: string | null
+    attrReferrer?: string | null
+    attrCtaPath?: string | null
+    attrCtaContent?: string | null
+    attrTouchedAt?: Date | string | null
+    attrAt?: Date | string | null
   }
 
   export type UserUncheckedCreateInput = {
@@ -37258,6 +37490,17 @@ export namespace Prisma {
     email: string
     createdAt?: Date | string
     updatedAt?: Date | string
+    attrSource?: string | null
+    attrMedium?: string | null
+    attrCampaign?: string | null
+    attrContent?: string | null
+    attrTerm?: string | null
+    attrLandingPath?: string | null
+    attrReferrer?: string | null
+    attrCtaPath?: string | null
+    attrCtaContent?: string | null
+    attrTouchedAt?: Date | string | null
+    attrAt?: Date | string | null
   }
 
   export type UserUpdateInput = {
@@ -37265,6 +37508,17 @@ export namespace Prisma {
     email?: StringFieldUpdateOperationsInput | string
     createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
     updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    attrSource?: NullableStringFieldUpdateOperationsInput | string | null
+    attrMedium?: NullableStringFieldUpdateOperationsInput | string | null
+    attrCampaign?: NullableStringFieldUpdateOperationsInput | string | null
+    attrContent?: NullableStringFieldUpdateOperationsInput | string | null
+    attrTerm?: NullableStringFieldUpdateOperationsInput | string | null
+    attrLandingPath?: NullableStringFieldUpdateOperationsInput | string | null
+    attrReferrer?: NullableStringFieldUpdateOperationsInput | string | null
+    attrCtaPath?: NullableStringFieldUpdateOperationsInput | string | null
+    attrCtaContent?: NullableStringFieldUpdateOperationsInput | string | null
+    attrTouchedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    attrAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   }
 
   export type UserUncheckedUpdateInput = {
@@ -37272,6 +37526,17 @@ export namespace Prisma {
     email?: StringFieldUpdateOperationsInput | string
     createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
     updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    attrSource?: NullableStringFieldUpdateOperationsInput | string | null
+    attrMedium?: NullableStringFieldUpdateOperationsInput | string | null
+    attrCampaign?: NullableStringFieldUpdateOperationsInput | string | null
+    attrContent?: NullableStringFieldUpdateOperationsInput | string | null
+    attrTerm?: NullableStringFieldUpdateOperationsInput | string | null
+    attrLandingPath?: NullableStringFieldUpdateOperationsInput | string | null
+    attrReferrer?: NullableStringFieldUpdateOperationsInput | string | null
+    attrCtaPath?: NullableStringFieldUpdateOperationsInput | string | null
+    attrCtaContent?: NullableStringFieldUpdateOperationsInput | string | null
+    attrTouchedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    attrAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   }
 
   export type UserCreateManyInput = {
@@ -37279,6 +37544,17 @@ export namespace Prisma {
     email: string
     createdAt?: Date | string
     updatedAt?: Date | string
+    attrSource?: string | null
+    attrMedium?: string | null
+    attrCampaign?: string | null
+    attrContent?: string | null
+    attrTerm?: string | null
+    attrLandingPath?: string | null
+    attrReferrer?: string | null
+    attrCtaPath?: string | null
+    attrCtaContent?: string | null
+    attrTouchedAt?: Date | string | null
+    attrAt?: Date | string | null
   }
 
   export type UserUpdateManyMutationInput = {
@@ -37286,6 +37562,17 @@ export namespace Prisma {
     email?: StringFieldUpdateOperationsInput | string
     createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
     updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    attrSource?: NullableStringFieldUpdateOperationsInput | string | null
+    attrMedium?: NullableStringFieldUpdateOperationsInput | string | null
+    attrCampaign?: NullableStringFieldUpdateOperationsInput | string | null
+    attrContent?: NullableStringFieldUpdateOperationsInput | string | null
+    attrTerm?: NullableStringFieldUpdateOperationsInput | string | null
+    attrLandingPath?: NullableStringFieldUpdateOperationsInput | string | null
+    attrReferrer?: NullableStringFieldUpdateOperationsInput | string | null
+    attrCtaPath?: NullableStringFieldUpdateOperationsInput | string | null
+    attrCtaContent?: NullableStringFieldUpdateOperationsInput | string | null
+    attrTouchedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    attrAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   }
 
   export type UserUncheckedUpdateManyInput = {
@@ -37293,6 +37580,17 @@ export namespace Prisma {
     email?: StringFieldUpdateOperationsInput | string
     createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
     updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    attrSource?: NullableStringFieldUpdateOperationsInput | string | null
+    attrMedium?: NullableStringFieldUpdateOperationsInput | string | null
+    attrCampaign?: NullableStringFieldUpdateOperationsInput | string | null
+    attrContent?: NullableStringFieldUpdateOperationsInput | string | null
+    attrTerm?: NullableStringFieldUpdateOperationsInput | string | null
+    attrLandingPath?: NullableStringFieldUpdateOperationsInput | string | null
+    attrReferrer?: NullableStringFieldUpdateOperationsInput | string | null
+    attrCtaPath?: NullableStringFieldUpdateOperationsInput | string | null
+    attrCtaContent?: NullableStringFieldUpdateOperationsInput | string | null
+    attrTouchedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    attrAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   }
 
   export type WorkspaceCreateInput = {
@@ -39707,11 +40005,52 @@ export namespace Prisma {
     not?: NestedDateTimeFilter<$PrismaModel> | Date | string
   }
 
+  export type StringNullableFilter<$PrismaModel = never> = {
+    equals?: string | StringFieldRefInput<$PrismaModel> | null
+    in?: string[] | null
+    notIn?: string[] | null
+    lt?: string | StringFieldRefInput<$PrismaModel>
+    lte?: string | StringFieldRefInput<$PrismaModel>
+    gt?: string | StringFieldRefInput<$PrismaModel>
+    gte?: string | StringFieldRefInput<$PrismaModel>
+    contains?: string | StringFieldRefInput<$PrismaModel>
+    startsWith?: string | StringFieldRefInput<$PrismaModel>
+    endsWith?: string | StringFieldRefInput<$PrismaModel>
+    not?: NestedStringNullableFilter<$PrismaModel> | string | null
+  }
+
+  export type DateTimeNullableFilter<$PrismaModel = never> = {
+    equals?: Date | string | DateTimeFieldRefInput<$PrismaModel> | null
+    in?: Date[] | string[] | null
+    notIn?: Date[] | string[] | null
+    lt?: Date | string | DateTimeFieldRefInput<$PrismaModel>
+    lte?: Date | string | DateTimeFieldRefInput<$PrismaModel>
+    gt?: Date | string | DateTimeFieldRefInput<$PrismaModel>
+    gte?: Date | string | DateTimeFieldRefInput<$PrismaModel>
+    not?: NestedDateTimeNullableFilter<$PrismaModel> | Date | string | null
+  }
+
+  export type SortOrderInput = {
+    sort: SortOrder
+    nulls?: NullsOrder
+  }
+
   export type UserCountOrderByAggregateInput = {
     id?: SortOrder
     email?: SortOrder
     createdAt?: SortOrder
     updatedAt?: SortOrder
+    attrSource?: SortOrder
+    attrMedium?: SortOrder
+    attrCampaign?: SortOrder
+    attrContent?: SortOrder
+    attrTerm?: SortOrder
+    attrLandingPath?: SortOrder
+    attrReferrer?: SortOrder
+    attrCtaPath?: SortOrder
+    attrCtaContent?: SortOrder
+    attrTouchedAt?: SortOrder
+    attrAt?: SortOrder
   }
 
   export type UserMaxOrderByAggregateInput = {
@@ -39719,6 +40058,17 @@ export namespace Prisma {
     email?: SortOrder
     createdAt?: SortOrder
     updatedAt?: SortOrder
+    attrSource?: SortOrder
+    attrMedium?: SortOrder
+    attrCampaign?: SortOrder
+    attrContent?: SortOrder
+    attrTerm?: SortOrder
+    attrLandingPath?: SortOrder
+    attrReferrer?: SortOrder
+    attrCtaPath?: SortOrder
+    attrCtaContent?: SortOrder
+    attrTouchedAt?: SortOrder
+    attrAt?: SortOrder
   }
 
   export type UserMinOrderByAggregateInput = {
@@ -39726,6 +40076,17 @@ export namespace Prisma {
     email?: SortOrder
     createdAt?: SortOrder
     updatedAt?: SortOrder
+    attrSource?: SortOrder
+    attrMedium?: SortOrder
+    attrCampaign?: SortOrder
+    attrContent?: SortOrder
+    attrTerm?: SortOrder
+    attrLandingPath?: SortOrder
+    attrReferrer?: SortOrder
+    attrCtaPath?: SortOrder
+    attrCtaContent?: SortOrder
+    attrTouchedAt?: SortOrder
+    attrAt?: SortOrder
   }
 
   export type StringWithAggregatesFilter<$PrismaModel = never> = {
@@ -39759,7 +40120,7 @@ export namespace Prisma {
     _max?: NestedDateTimeFilter<$PrismaModel>
   }
 
-  export type StringNullableFilter<$PrismaModel = never> = {
+  export type StringNullableWithAggregatesFilter<$PrismaModel = never> = {
     equals?: string | StringFieldRefInput<$PrismaModel> | null
     in?: string[] | null
     notIn?: string[] | null
@@ -39770,7 +40131,24 @@ export namespace Prisma {
     contains?: string | StringFieldRefInput<$PrismaModel>
     startsWith?: string | StringFieldRefInput<$PrismaModel>
     endsWith?: string | StringFieldRefInput<$PrismaModel>
-    not?: NestedStringNullableFilter<$PrismaModel> | string | null
+    not?: NestedStringNullableWithAggregatesFilter<$PrismaModel> | string | null
+    _count?: NestedIntNullableFilter<$PrismaModel>
+    _min?: NestedStringNullableFilter<$PrismaModel>
+    _max?: NestedStringNullableFilter<$PrismaModel>
+  }
+
+  export type DateTimeNullableWithAggregatesFilter<$PrismaModel = never> = {
+    equals?: Date | string | DateTimeFieldRefInput<$PrismaModel> | null
+    in?: Date[] | string[] | null
+    notIn?: Date[] | string[] | null
+    lt?: Date | string | DateTimeFieldRefInput<$PrismaModel>
+    lte?: Date | string | DateTimeFieldRefInput<$PrismaModel>
+    gt?: Date | string | DateTimeFieldRefInput<$PrismaModel>
+    gte?: Date | string | DateTimeFieldRefInput<$PrismaModel>
+    not?: NestedDateTimeNullableWithAggregatesFilter<$PrismaModel> | Date | string | null
+    _count?: NestedIntNullableFilter<$PrismaModel>
+    _min?: NestedDateTimeNullableFilter<$PrismaModel>
+    _max?: NestedDateTimeNullableFilter<$PrismaModel>
   }
 
   export type IntFilter<$PrismaModel = never> = {
@@ -39782,17 +40160,6 @@ export namespace Prisma {
     gt?: number | IntFieldRefInput<$PrismaModel>
     gte?: number | IntFieldRefInput<$PrismaModel>
     not?: NestedIntFilter<$PrismaModel> | number
-  }
-
-  export type DateTimeNullableFilter<$PrismaModel = never> = {
-    equals?: Date | string | DateTimeFieldRefInput<$PrismaModel> | null
-    in?: Date[] | string[] | null
-    notIn?: Date[] | string[] | null
-    lt?: Date | string | DateTimeFieldRefInput<$PrismaModel>
-    lte?: Date | string | DateTimeFieldRefInput<$PrismaModel>
-    gt?: Date | string | DateTimeFieldRefInput<$PrismaModel>
-    gte?: Date | string | DateTimeFieldRefInput<$PrismaModel>
-    not?: NestedDateTimeNullableFilter<$PrismaModel> | Date | string | null
   }
 
   export type BoolFilter<$PrismaModel = never> = {
@@ -39846,11 +40213,6 @@ export namespace Prisma {
     every?: WorkspaceMemberWhereInput
     some?: WorkspaceMemberWhereInput
     none?: WorkspaceMemberWhereInput
-  }
-
-  export type SortOrderInput = {
-    sort: SortOrder
-    nulls?: NullsOrder
   }
 
   export type SourceOrderByRelationAggregateInput = {
@@ -39994,23 +40356,6 @@ export namespace Prisma {
     mediaRetentionDays?: SortOrder
   }
 
-  export type StringNullableWithAggregatesFilter<$PrismaModel = never> = {
-    equals?: string | StringFieldRefInput<$PrismaModel> | null
-    in?: string[] | null
-    notIn?: string[] | null
-    lt?: string | StringFieldRefInput<$PrismaModel>
-    lte?: string | StringFieldRefInput<$PrismaModel>
-    gt?: string | StringFieldRefInput<$PrismaModel>
-    gte?: string | StringFieldRefInput<$PrismaModel>
-    contains?: string | StringFieldRefInput<$PrismaModel>
-    startsWith?: string | StringFieldRefInput<$PrismaModel>
-    endsWith?: string | StringFieldRefInput<$PrismaModel>
-    not?: NestedStringNullableWithAggregatesFilter<$PrismaModel> | string | null
-    _count?: NestedIntNullableFilter<$PrismaModel>
-    _min?: NestedStringNullableFilter<$PrismaModel>
-    _max?: NestedStringNullableFilter<$PrismaModel>
-  }
-
   export type IntWithAggregatesFilter<$PrismaModel = never> = {
     equals?: number | IntFieldRefInput<$PrismaModel>
     in?: number[]
@@ -40025,20 +40370,6 @@ export namespace Prisma {
     _sum?: NestedIntFilter<$PrismaModel>
     _min?: NestedIntFilter<$PrismaModel>
     _max?: NestedIntFilter<$PrismaModel>
-  }
-
-  export type DateTimeNullableWithAggregatesFilter<$PrismaModel = never> = {
-    equals?: Date | string | DateTimeFieldRefInput<$PrismaModel> | null
-    in?: Date[] | string[] | null
-    notIn?: Date[] | string[] | null
-    lt?: Date | string | DateTimeFieldRefInput<$PrismaModel>
-    lte?: Date | string | DateTimeFieldRefInput<$PrismaModel>
-    gt?: Date | string | DateTimeFieldRefInput<$PrismaModel>
-    gte?: Date | string | DateTimeFieldRefInput<$PrismaModel>
-    not?: NestedDateTimeNullableWithAggregatesFilter<$PrismaModel> | Date | string | null
-    _count?: NestedIntNullableFilter<$PrismaModel>
-    _min?: NestedDateTimeNullableFilter<$PrismaModel>
-    _max?: NestedDateTimeNullableFilter<$PrismaModel>
   }
 
   export type BoolWithAggregatesFilter<$PrismaModel = never> = {
@@ -41311,6 +41642,14 @@ export namespace Prisma {
     set?: Date | string
   }
 
+  export type NullableStringFieldUpdateOperationsInput = {
+    set?: string | null
+  }
+
+  export type NullableDateTimeFieldUpdateOperationsInput = {
+    set?: Date | string | null
+  }
+
   export type SourceCreateNestedManyWithoutWorkspaceInput = {
     create?: XOR<SourceCreateWithoutWorkspaceInput, SourceUncheckedCreateWithoutWorkspaceInput> | SourceCreateWithoutWorkspaceInput[] | SourceUncheckedCreateWithoutWorkspaceInput[]
     connectOrCreate?: SourceCreateOrConnectWithoutWorkspaceInput | SourceCreateOrConnectWithoutWorkspaceInput[]
@@ -41423,20 +41762,12 @@ export namespace Prisma {
     connect?: WorkspaceMemberWhereUniqueInput | WorkspaceMemberWhereUniqueInput[]
   }
 
-  export type NullableStringFieldUpdateOperationsInput = {
-    set?: string | null
-  }
-
   export type IntFieldUpdateOperationsInput = {
     set?: number
     increment?: number
     decrement?: number
     multiply?: number
     divide?: number
-  }
-
-  export type NullableDateTimeFieldUpdateOperationsInput = {
-    set?: Date | string | null
   }
 
   export type BoolFieldUpdateOperationsInput = {
@@ -42546,6 +42877,31 @@ export namespace Prisma {
     not?: NestedDateTimeFilter<$PrismaModel> | Date | string
   }
 
+  export type NestedStringNullableFilter<$PrismaModel = never> = {
+    equals?: string | StringFieldRefInput<$PrismaModel> | null
+    in?: string[] | null
+    notIn?: string[] | null
+    lt?: string | StringFieldRefInput<$PrismaModel>
+    lte?: string | StringFieldRefInput<$PrismaModel>
+    gt?: string | StringFieldRefInput<$PrismaModel>
+    gte?: string | StringFieldRefInput<$PrismaModel>
+    contains?: string | StringFieldRefInput<$PrismaModel>
+    startsWith?: string | StringFieldRefInput<$PrismaModel>
+    endsWith?: string | StringFieldRefInput<$PrismaModel>
+    not?: NestedStringNullableFilter<$PrismaModel> | string | null
+  }
+
+  export type NestedDateTimeNullableFilter<$PrismaModel = never> = {
+    equals?: Date | string | DateTimeFieldRefInput<$PrismaModel> | null
+    in?: Date[] | string[] | null
+    notIn?: Date[] | string[] | null
+    lt?: Date | string | DateTimeFieldRefInput<$PrismaModel>
+    lte?: Date | string | DateTimeFieldRefInput<$PrismaModel>
+    gt?: Date | string | DateTimeFieldRefInput<$PrismaModel>
+    gte?: Date | string | DateTimeFieldRefInput<$PrismaModel>
+    not?: NestedDateTimeNullableFilter<$PrismaModel> | Date | string | null
+  }
+
   export type NestedStringWithAggregatesFilter<$PrismaModel = never> = {
     equals?: string | StringFieldRefInput<$PrismaModel>
     in?: string[]
@@ -42588,36 +42944,6 @@ export namespace Prisma {
     _max?: NestedDateTimeFilter<$PrismaModel>
   }
 
-  export type NestedStringNullableFilter<$PrismaModel = never> = {
-    equals?: string | StringFieldRefInput<$PrismaModel> | null
-    in?: string[] | null
-    notIn?: string[] | null
-    lt?: string | StringFieldRefInput<$PrismaModel>
-    lte?: string | StringFieldRefInput<$PrismaModel>
-    gt?: string | StringFieldRefInput<$PrismaModel>
-    gte?: string | StringFieldRefInput<$PrismaModel>
-    contains?: string | StringFieldRefInput<$PrismaModel>
-    startsWith?: string | StringFieldRefInput<$PrismaModel>
-    endsWith?: string | StringFieldRefInput<$PrismaModel>
-    not?: NestedStringNullableFilter<$PrismaModel> | string | null
-  }
-
-  export type NestedDateTimeNullableFilter<$PrismaModel = never> = {
-    equals?: Date | string | DateTimeFieldRefInput<$PrismaModel> | null
-    in?: Date[] | string[] | null
-    notIn?: Date[] | string[] | null
-    lt?: Date | string | DateTimeFieldRefInput<$PrismaModel>
-    lte?: Date | string | DateTimeFieldRefInput<$PrismaModel>
-    gt?: Date | string | DateTimeFieldRefInput<$PrismaModel>
-    gte?: Date | string | DateTimeFieldRefInput<$PrismaModel>
-    not?: NestedDateTimeNullableFilter<$PrismaModel> | Date | string | null
-  }
-
-  export type NestedBoolFilter<$PrismaModel = never> = {
-    equals?: boolean | BooleanFieldRefInput<$PrismaModel>
-    not?: NestedBoolFilter<$PrismaModel> | boolean
-  }
-
   export type NestedStringNullableWithAggregatesFilter<$PrismaModel = never> = {
     equals?: string | StringFieldRefInput<$PrismaModel> | null
     in?: string[] | null
@@ -42646,6 +42972,25 @@ export namespace Prisma {
     not?: NestedIntNullableFilter<$PrismaModel> | number | null
   }
 
+  export type NestedDateTimeNullableWithAggregatesFilter<$PrismaModel = never> = {
+    equals?: Date | string | DateTimeFieldRefInput<$PrismaModel> | null
+    in?: Date[] | string[] | null
+    notIn?: Date[] | string[] | null
+    lt?: Date | string | DateTimeFieldRefInput<$PrismaModel>
+    lte?: Date | string | DateTimeFieldRefInput<$PrismaModel>
+    gt?: Date | string | DateTimeFieldRefInput<$PrismaModel>
+    gte?: Date | string | DateTimeFieldRefInput<$PrismaModel>
+    not?: NestedDateTimeNullableWithAggregatesFilter<$PrismaModel> | Date | string | null
+    _count?: NestedIntNullableFilter<$PrismaModel>
+    _min?: NestedDateTimeNullableFilter<$PrismaModel>
+    _max?: NestedDateTimeNullableFilter<$PrismaModel>
+  }
+
+  export type NestedBoolFilter<$PrismaModel = never> = {
+    equals?: boolean | BooleanFieldRefInput<$PrismaModel>
+    not?: NestedBoolFilter<$PrismaModel> | boolean
+  }
+
   export type NestedIntWithAggregatesFilter<$PrismaModel = never> = {
     equals?: number | IntFieldRefInput<$PrismaModel>
     in?: number[]
@@ -42671,20 +43016,6 @@ export namespace Prisma {
     gt?: number | FloatFieldRefInput<$PrismaModel>
     gte?: number | FloatFieldRefInput<$PrismaModel>
     not?: NestedFloatFilter<$PrismaModel> | number
-  }
-
-  export type NestedDateTimeNullableWithAggregatesFilter<$PrismaModel = never> = {
-    equals?: Date | string | DateTimeFieldRefInput<$PrismaModel> | null
-    in?: Date[] | string[] | null
-    notIn?: Date[] | string[] | null
-    lt?: Date | string | DateTimeFieldRefInput<$PrismaModel>
-    lte?: Date | string | DateTimeFieldRefInput<$PrismaModel>
-    gt?: Date | string | DateTimeFieldRefInput<$PrismaModel>
-    gte?: Date | string | DateTimeFieldRefInput<$PrismaModel>
-    not?: NestedDateTimeNullableWithAggregatesFilter<$PrismaModel> | Date | string | null
-    _count?: NestedIntNullableFilter<$PrismaModel>
-    _min?: NestedDateTimeNullableFilter<$PrismaModel>
-    _max?: NestedDateTimeNullableFilter<$PrismaModel>
   }
 
   export type NestedBoolWithAggregatesFilter<$PrismaModel = never> = {

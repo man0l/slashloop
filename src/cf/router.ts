@@ -19,6 +19,7 @@ import * as experiments from '../../api/experiments.js';
 import * as workspaces from '../../api/workspaces.js';
 import * as billing from '../../api/billing.js';
 import * as digestSettings from '../../api/digest-settings.js';
+import * as attribution from '../../api/attribution.js';
 import * as stripeWebhook from '../../api/stripe/webhook.js';
 import * as videoRecreateCron from './video-recreate-cron.js';
 import * as cronDigest from '../../api/cron/digest.js';
@@ -154,6 +155,7 @@ const ROUTES: Route[] = [
   { re: /^\/api\/social\/stats$/, mod: socialStats },
   { re: /^\/api\/social\/stats\/day$/, mod: socialStatsDay },
   { re: /^\/api\/digest-settings$/, mod: digestSettings },
+  { re: /^\/api\/attribution$/, mod: attribution },
   { re: /^\/api\/jobs\/video-recreate$/, mod: videoRecreateCron },
   { re: /^\/api\/stripe\/webhook$/, mod: stripeWebhook },
   // OAuth authorize completion (SLA-118): mints the provider grant after the
