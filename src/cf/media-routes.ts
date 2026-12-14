@@ -1,16 +1,17 @@
 // GET /thumbs/{path} — public cover images from the thumbs R2 binding.
-// GET /media/{path}?t=… — private MP4s/slides from the media binding, JWT-gated.
+// GET /media/{path}?exp=…&sig=… — private MP4s/slides from the media binding,
+// HMAC-gated (legacy ?t= JWTs still accepted).
 //
 // These routes only exist on the Workers runtime (binding-backed storage,
 // src/lib/storage.ts 'r2-binding'). Media URLs are minted by signUrl() as
-// short-lived JWTs (src/lib/media-url.ts) that authorise exactly one object
+// short-lived signed URLs (src/lib/media-url.ts) that authorise exactly one object
 // path — same trust model as the /gallery link. Thumbs are public data, so
 // that route is open but served with immutable cache-control for edge caching.
 //
 // Range requests matter on /media: <video> seeking on Safari/iOS sends
 // `Range: bytes=…`, and a server without 206 support breaks playback.
 
-import { verifyMediaToken } from '../lib/media-url.js';
+import { verifyMediaUrl } from '../lib/media-url.js';
 import { getR2Bindings } from '../lib/storage-bindings.js';
 
 const IMMUTABLE = 'public, max-age=31536000, immutable';
@@ -64,9 +65,8 @@ export async function GET(request: Request): Promise<Response> {
   if (!key) return notFound();
 
   if (isMedia) {
-    // The JWT authorises exactly this object path.
-    const authorised = await verifyMediaToken(url.searchParams.get('t'));
-    if (!authorised || authorised !== key) {
+    // The signature authorises exactly this object path.
+    if (!(await verifyMediaUrl(key, url.searchParams))) {
       return new Response('Unauthorized', { status: 401, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     }
   }
