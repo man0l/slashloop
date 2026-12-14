@@ -20,6 +20,26 @@ model User {
   email     String
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  // --- sign-up attribution (SLA-1916) ---
+  // First touch, written once by POST /api/attribution (api/attribution.ts) and
+  // never overwritten. NULL attrAt = not attributed (pre-dates the feature, or
+  // storage was blocked). Report: docs/signup-attribution.md.
+  attrSource      String?
+  attrMedium      String?
+  attrCampaign    String?
+  attrContent     String?
+  attrTerm        String?
+  /// Path of the first page the visitor landed on, e.g. /tools/tiktok-scraper/.
+  attrLandingPath String?
+  /// External referrer host only, never a full URL.
+  attrReferrer    String?
+  /// Tool page whose sign-up CTA was clicked (utm_medium of the CTA link).
+  attrCtaPath     String?
+  attrCtaContent  String?
+  /// When the first touch happened (client clock), not when it was reported.
+  attrTouchedAt   DateTime?
+  attrAt          DateTime?
 }
 
 model Workspace {
@@ -347,30 +367,30 @@ model Experiment {
 /// so a verdict can be re-thresholded without a new call. personName is set only for
 /// source = commons, and the planner never places a named person on a negative badge.
 model FaceLibrary {
-  id                String    @id
-  workspaceId       String
+  id            String    @id
+  workspaceId   String
   /// R2 key in the thumbs bucket.
-  imageKey          String
+  imageKey      String
   /// gallery_frame | commons | synthetic
-  source            String
+  source        String
   /// gallery_frame: "<videoId>@<timestampSec>"; commons: file title; synthetic: generation seed.
-  sourceRef         String
-  personName        String?
+  sourceRef     String
+  personName    String?
   /// male | female | unknown
-  sex               String    @default("unknown")
+  sex           String    @default("unknown")
   /// profile | three_quarter | frontal
-  view              String
-  landmarksJson     String    @default("{}")
-  measuresJson      String    @default("{}")
-  verdictsJson      String    @default("{}")
+  view          String
+  landmarksJson String    @default("{}")
+  measuresJson  String    @default("{}")
+  verdictsJson  String    @default("{}")
   /// SPDX-ish licence label: "CC0", "CC BY 4.0", "CC BY-SA 3.0", "Public domain", "synthetic", "gallery".
-  licence           String?
+  licence       String?
   /// Credit line CC-BY requires, drawn on the slide. Null when the licence needs none.
-  attribution       String?
+  attribution   String?
   /// Verdicts a gallery frame arrived with from the source's own overlay, e.g. {"ramus":"neg"}. The calibration set.
   sourceVerdictJson String?
-  taggedAt          DateTime?
-  createdAt         DateTime  @default(now())
+  taggedAt      DateTime?
+  createdAt     DateTime  @default(now())
 
   @@unique([workspaceId, source, sourceRef])
   @@index([workspaceId, source])

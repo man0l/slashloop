@@ -20,6 +20,26 @@ model User {
   email     String
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  // --- sign-up attribution (SLA-1916) ---
+  // First touch, written once by POST /api/attribution (api/attribution.ts) and
+  // never overwritten. NULL attrAt = not attributed (pre-dates the feature, or
+  // storage was blocked). Report: docs/signup-attribution.md.
+  attrSource      String?
+  attrMedium      String?
+  attrCampaign    String?
+  attrContent     String?
+  attrTerm        String?
+  /// Path of the first page the visitor landed on, e.g. /tools/tiktok-scraper/.
+  attrLandingPath String?
+  /// External referrer host only, never a full URL.
+  attrReferrer    String?
+  /// Tool page whose sign-up CTA was clicked (utm_medium of the CTA link).
+  attrCtaPath     String?
+  attrCtaContent  String?
+  /// When the first touch happened (client clock), not when it was reported.
+  attrTouchedAt   DateTime?
+  attrAt          DateTime?
 }
 
 model Workspace {
@@ -398,6 +418,7 @@ model ExperimentWebhookOutbox {
   createdAt      DateTime  @default(now())
 
   @@index([state, nextAttemptAt])
+  @@index([workspaceId])
 }
 
 model CanonicalScrapeLock {
@@ -477,6 +498,8 @@ model Hook {
   // Backs cascade deletes by video (sources-service deleteSourceForWorkspace:
   // Hook/Idea rows are removed per source via their video relation).
   @@index([videoId])
+  // FK child lookup: deleting an Analysis scans Hook by analysisId (SLA-1225).
+  @@index([analysisId])
 }
 
 model Board {
@@ -504,6 +527,8 @@ model SwipeEntry {
 
   @@unique([boardId, videoId])
   @@index([boardId])
+  // FK child lookup: deleting a Video scans SwipeEntry by videoId (SLA-1225).
+  @@index([videoId])
 }
 
 model Idea {
@@ -524,6 +549,8 @@ model Idea {
   @@index([status])
   // Backs cascade deletes by video (sources-service deleteSourceForWorkspace).
   @@index([videoId])
+  // FK child lookup: deleting an Analysis scans Idea by analysisId (SLA-1225).
+  @@index([analysisId])
 }
 
 model Script {
@@ -549,6 +576,10 @@ model Brief {
 
   analysis Analysis? @relation(fields: [analysisId], references: [id])
   idea     Idea?     @relation(fields: [ideaId], references: [id])
+
+  // FK child lookups: deleting an Analysis / Idea scans Brief (SLA-1225).
+  @@index([analysisId])
+  @@index([ideaId])
 }
 
 model UsageLog {

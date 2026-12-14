@@ -122,7 +122,18 @@ exports.Prisma.UserScalarFieldEnum = {
   id: 'id',
   email: 'email',
   createdAt: 'createdAt',
-  updatedAt: 'updatedAt'
+  updatedAt: 'updatedAt',
+  attrSource: 'attrSource',
+  attrMedium: 'attrMedium',
+  attrCampaign: 'attrCampaign',
+  attrContent: 'attrContent',
+  attrTerm: 'attrTerm',
+  attrLandingPath: 'attrLandingPath',
+  attrReferrer: 'attrReferrer',
+  attrCtaPath: 'attrCtaPath',
+  attrCtaContent: 'attrCtaContent',
+  attrTouchedAt: 'attrTouchedAt',
+  attrAt: 'attrAt'
 };
 
 exports.Prisma.WorkspaceScalarFieldEnum = {
