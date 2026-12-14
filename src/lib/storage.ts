@@ -260,7 +260,7 @@ export function publicUrl(bucket: string, path: string): string {
 export async function signUrl(bucket: string, path: string, ttlSeconds: number): Promise<string> {
   const backend = storageBackend();
 
-  // Binding mode: no S3 keys to presign with — mint a JWT authorising this
+  // Binding mode: no S3 keys to presign with — mint an HMAC URL authorising this
   // one object path and serve the bytes from the Worker's /media route
   // (Range-aware, so <video> seeking works).
   if (backend === 'r2-binding') {
