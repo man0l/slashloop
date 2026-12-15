@@ -9,6 +9,10 @@
 //   - no usable link → a post whose caption (or YouTube title) starts like
 //     ours, published in a window around the planned time (closest wins). This is also how
 //     Instagram's automatic share to Threads is found for the Threads row.
+//   - no caption match either (the user retyped the title when uploading,
+//     SLA-1940) → the account's only free post published near the planned
+//     time, when no other pending MANUAL row of the account could claim it
+//     (planned near it too, or its caption matches it).
 // A platform id another row of the account already holds is never taken —
 // except by a row discovery.ts imported for a post made outside Slashloop:
 // the MANUAL row adopts it (one row per post, metrics history kept).
@@ -38,6 +42,9 @@ const MATCH_AFTER = 72 * HOUR;
 /** Compared caption prefix, and the shortest prefix that counts as a match. */
 const CAPTION_PREFIX = 40;
 const CAPTION_MIN = 12;
+/** Time-only matches must be published within [planned − before, planned + after]. */
+export const NEAR_BEFORE = 2 * HOUR;
+export const NEAR_AFTER = 12 * HOUR;
 
 /** Seconds until the next lookup for a row `ageSeconds` past its planned time. */
 export function lookupInterval(ageSeconds: number): number {
@@ -64,25 +71,43 @@ function captionsMatch(a: string, b: string): boolean {
   return n >= CAPTION_MIN && a.slice(0, n) === b.slice(0, n);
 }
 
+type Want = { releaseUrl: string | null; publishDate: number; caption: string };
+
+function captionHit(want: Want, p: RecentPost): boolean {
+  const caption = captionKey(want.caption);
+  return (
+    p.publishedAt >= want.publishDate - MATCH_BEFORE &&
+    p.publishedAt <= want.publishDate + MATCH_AFTER &&
+    (captionsMatch(caption, captionKey(p.text)) || (!!p.title && captionsMatch(caption, captionKey(p.title))))
+  );
+}
+
+function isNear(p: RecentPost, publishDate: number): boolean {
+  return p.publishedAt >= publishDate - NEAR_BEFORE && p.publishedAt <= publishDate + NEAR_AFTER;
+}
+
+/** `others`: the account's other pending MANUAL rows — a time-only match is
+ *  only made when none of them could claim the post. */
 export function matchRecentPost(
   provider: ProviderId,
   recent: RecentPost[],
-  want: { releaseUrl: string | null; publishDate: number; caption: string },
+  want: Want,
   taken: ReadonlySet<string>,
+  others: Want[] = [],
 ): RecentPost | null {
   const pool = recent.filter((p) => !taken.has(p.id));
   const code = postShortcode(provider, want.releaseUrl);
   if (code) return pool.find((p) => postShortcode(provider, p.permalink) === code) ?? null;
-  const caption = captionKey(want.caption);
-  const hits = pool.filter(
-    (p) =>
-      p.publishedAt >= want.publishDate - MATCH_BEFORE &&
-      p.publishedAt <= want.publishDate + MATCH_AFTER &&
-      (captionsMatch(caption, captionKey(p.text)) || (!!p.title && captionsMatch(caption, captionKey(p.title)))),
-  );
+  const hits = pool.filter((p) => captionHit(want, p));
   hits.sort((a, b) => Math.abs(a.publishedAt - want.publishDate) - Math.abs(b.publishedAt - want.publishDate));
-  return hits[0] ?? null;
+  if (hits[0]) return hits[0];
+  const near = pool.filter((p) => isNear(p, want.publishDate));
+  if (near.length !== 1) return null;
+  const [only] = near;
+  return others.some((o) => isNear(only, o.publishDate) || captionHit(o, only)) ? null : only;
 }
+
+const wantOf = (post: SocialPostRow): Want => ({ releaseUrl: post.release_url, publishDate: post.publish_date, caption: post.content ?? '' });
 
 /** The account's held platform ids (store.takenReleaseIds), updated as rows
  *  are resolved within a tick. */
@@ -90,10 +115,15 @@ export type HeldIds = Awaited<ReturnType<typeof store.takenReleaseIds>>;
 
 /** Match one MANUAL row against the account's listing and write the outcome:
  *  a free post promotes the row; a post discovery.ts already imported is
- *  adopted (the imported row joins this row's group, this row goes). */
-export async function resolveManual(post: SocialPostRow, recent: RecentPost[], ids: HeldIds, now: number): Promise<boolean> {
-  const hit = matchRecentPost(post.provider, recent, { releaseUrl: post.release_url, publishDate: post.publish_date, caption: post.content ?? '' }, ids.held);
+ *  adopted (the imported row joins this row's group, this row goes).
+ *  `pending` is the account's pending MANUAL rows (store.pendingManualPosts);
+ *  a resolved row is removed from it. */
+export async function resolveManual(post: SocialPostRow, recent: RecentPost[], ids: HeldIds, now: number, pending: SocialPostRow[] = []): Promise<boolean> {
+  const others = pending.filter((p) => p.id !== post.id).map(wantOf);
+  const hit = matchRecentPost(post.provider, recent, wantOf(post), ids.held, others);
   if (!hit) return false;
+  const at = pending.findIndex((p) => p.id === post.id);
+  if (at >= 0) pending.splice(at, 1);
   const imported = ids.discovered.get(hit.id);
   if (imported) {
     await store.adoptDiscovered(post.id, imported, now);
@@ -130,6 +160,7 @@ export async function socialManualLookupTick(cfg: SocialConfig, options: ManualL
   const integrations = new Map<string, SocialIntegrationRow | undefined>();
   const recent = new Map<string, RecentPost[]>();
   const taken = new Map<string, HeldIds>();
+  const pending = new Map<string, SocialPostRow[]>();
 
   for (const post of due) {
     const nextAt = now + lookupInterval(Math.max(0, now - post.publish_date));
@@ -151,7 +182,8 @@ export async function socialManualLookupTick(cfg: SocialConfig, options: ManualL
         );
       }
       if (!taken.has(integration.id)) taken.set(integration.id, await store.takenReleaseIds(integration.id, recent.get(integration.id)!.map((p) => p.id)));
-      if (await resolveManual(post, recent.get(integration.id)!, taken.get(integration.id)!, now)) {
+      if (!pending.has(integration.id)) pending.set(integration.id, await store.pendingManualPosts(integration.id, now - LOOKUP_WINDOW, now + MATCH_BEFORE));
+      if (await resolveManual(post, recent.get(integration.id)!, taken.get(integration.id)!, now, pending.get(integration.id)!)) {
         report.found++;
       } else {
         await store.saveLookupMiss(post.id, `Not found on ${provider.name} yet`, nextAt);
