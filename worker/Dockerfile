@@ -33,13 +33,22 @@ COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 
 # Prisma needs its schema + the generated client before the worker can import
-# src/db.ts. postinstall already runs `prisma generate`, so a second run here
-# is a no-op safety net.
+# src/db.ts. This is the ONLY generate that produces the Linux engine: the
+# postinstall above runs before prisma/ is copied, so it no-ops, and the
+# committed src/generated/sqlite carries no libquery_engine-*.so.node. A
+# swallowed failure here shipped an image whose every D1 query threw "could
+# not locate the Query Engine for runtime debian-openssl-3.0.x" (SLA-1932), so
+# it retries once and then fails the build instead.
 COPY prisma ./prisma
-RUN bun run db:generate || true
+RUN bun run db:generate || (sleep 10 && bun run db:generate)
 
 # The whole source tree (the worker imports across src/ and lib/).
 COPY . .
+
+# COPY merges, so the engine generated above must survive it. Fail the build
+# (nothing is pushed) rather than ship a worker that cannot query D1.
+RUN test -f src/generated/sqlite/libquery_engine-debian-openssl-3.0.x.so.node \
+  || { echo "missing Prisma query engine in src/generated/sqlite" >&2; exit 1; }
 
 # Lay down the runtime .env AT BUILD TIME. The CI workflow assembles it from
 # GitHub variables + secrets and writes it to .worker-env in the build context
