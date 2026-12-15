@@ -12,6 +12,7 @@ import { socialManualLookupTick } from './manual-lookup.js';
 import { socialMetricsTick } from './metrics.js';
 import { groupRows } from './posting.js';
 import { InstagramProvider } from './providers/instagram.js';
+import { YouTubeProvider } from './providers/youtube.js';
 import * as store from './store.js';
 import type { RecentPost, SocialPostRow } from './types.js';
 
@@ -139,6 +140,43 @@ describe('socialDiscoveryTick', () => {
       expect(db.query('SELECT post_id, views FROM social_post_metrics_daily').all()).toEqual([{ post_id: imported.id, views: 500 }]);
       const [group] = groupRows(posts());
       expect(group.discovered).toBeUndefined();
+    } finally {
+      list.mockRestore();
+    }
+  });
+
+  test('SLA-1940: a YouTube Short uploaded with a retyped title is adopted by its MANUAL row, not left as a twin', async () => {
+    addIntegration('yt', 'youtube');
+    db.run("UPDATE social_integrations SET disabled = 1 WHERE id = 'ig'");
+    db.run(
+      `INSERT INTO social_posts (id, group_id, owner_id, integration_id, provider, state, publish_date, content, settings, attempts, created_at, updated_at)
+       VALUES ('manual', 'g-plan', 'o', 'yt', 'youtube', 'MANUAL', ?, ?, '{}', 0, 0, 0)`,
+      [NOW - H, 'In this town, your name pays $1… mine is Discriminant 💸 #roblox #inthistown #shorts'],
+    );
+    const short = { id: 'iUI8SEWvrPg', permalink: 'https://www.youtube.com/watch?v=iUI8SEWvrPg', publishedAt: NOW - H + 7 * MIN, text: '', title: 'In this town, every time someone says your name, you get $1… my name is Discriminant 💸📚' };
+    const list = spyOn(YouTubeProvider.prototype, 'recentPosts').mockResolvedValue([short]);
+    try {
+      expect(await socialDiscoveryTick({}, { nowSeconds: NOW })).toMatchObject({ imported: 0, matched: 1 });
+      expect(db.query("SELECT id, group_id, state, release_id FROM social_posts WHERE integration_id = 'yt'").all()).toEqual([
+        { id: 'manual', group_id: 'g-plan', state: 'PUBLISHED', release_id: 'iUI8SEWvrPg' },
+      ]);
+
+      // Already imported before this fix (the production twin): the lookup adopts it.
+      db.run("DELETE FROM social_posts WHERE integration_id = 'yt'");
+      db.run(
+        `INSERT INTO social_posts (id, group_id, owner_id, integration_id, provider, state, publish_date, content, settings, release_id, attempts, created_at, updated_at)
+         VALUES ('twin', 'g-twin', 'o', 'yt', 'youtube', 'PUBLISHED', ?, ?, '{"discovered":true}', 'iUI8SEWvrPg', 0, 0, 0)`,
+        [short.publishedAt, short.title],
+      );
+      db.run(
+        `INSERT INTO social_posts (id, group_id, owner_id, integration_id, provider, state, publish_date, content, settings, attempts, created_at, updated_at)
+         VALUES ('manual', 'g-plan', 'o', 'yt', 'youtube', 'MANUAL', ?, 'In this town, your name pays $1… mine is Discriminant', '{}', 0, 0, 0)`,
+        [NOW - H],
+      );
+      expect(await socialManualLookupTick({}, { nowSeconds: NOW })).toMatchObject({ found: 1 });
+      expect(db.query("SELECT id, group_id, state, release_id FROM social_posts WHERE integration_id = 'yt'").all()).toEqual([
+        { id: 'twin', group_id: 'g-plan', state: 'PUBLISHED', release_id: 'iUI8SEWvrPg' },
+      ]);
     } finally {
       list.mockRestore();
     }

@@ -121,7 +121,25 @@ describe('matchRecentPost', () => {
     expect(matchRecentPost('threads', recent, want, new Set(['near']))?.id).toBe('early');
     // A caption too short to tell posts apart never matches by caption alone.
     expect(matchRecentPost('threads', [th('x', 'X', NOW, 'gm')], { ...want, caption: 'gm!' }, new Set())?.id).toBe('x');
-    expect(matchRecentPost('threads', [th('x', 'X', NOW, 'gm friends')], { ...want, caption: 'gm' }, new Set())).toBeNull();
+    expect(matchRecentPost('threads', [th('x', 'X', NOW + 20 * H, 'gm friends')], { ...want, caption: 'gm' }, new Set())).toBeNull();
+  });
+
+  test('no caption match (title retyped on upload, SLA-1940): the only free post near the planned time', () => {
+    const retyped = (id: string, at: number) => yt(id, at, 'In this town, every time someone says your name, you get $1');
+    const plan = { ...want, caption: 'In this town, your name pays $1… mine is Discriminant 💸 #roblox #shorts' };
+    expect(matchRecentPost('youtube', [retyped('v', NOW + 7 * MIN)], plan, new Set())?.id).toBe('v');
+    // Not near enough, or more than one candidate: no guess.
+    expect(matchRecentPost('youtube', [retyped('v', NOW + 13 * H)], plan, new Set())).toBeNull();
+    expect(matchRecentPost('youtube', [retyped('v', NOW - 3 * H)], plan, new Set())).toBeNull();
+    expect(matchRecentPost('youtube', [retyped('v', NOW + 7 * MIN), retyped('w', NOW + 2 * H)], plan, new Set())).toBeNull();
+    // A held post is no candidate, so the other one is the only one.
+    expect(matchRecentPost('youtube', [retyped('v', NOW + 7 * MIN), retyped('w', NOW + 2 * H)], plan, new Set(['w']))?.id).toBe('v');
+    // Another pending MANUAL row planned near it, or whose caption matches it, could own it: no guess.
+    expect(matchRecentPost('youtube', [retyped('v', NOW + 7 * MIN)], plan, new Set(), [{ ...want, publishDate: NOW + H }])).toBeNull();
+    expect(matchRecentPost('youtube', [retyped('v', NOW + 7 * MIN)], plan, new Set(), [{ ...want, publishDate: NOW + 20 * H, caption: 'In this town, every time someone says your name' }])).toBeNull();
+    expect(matchRecentPost('youtube', [retyped('v', NOW + 7 * MIN)], plan, new Set(), [{ ...want, publishDate: NOW + 20 * H }])?.id).toBe('v');
+    // A link still wins outright: a wrong link never falls back to time.
+    expect(matchRecentPost('youtube', [retyped('v', NOW + 7 * MIN)], { ...plan, releaseUrl: 'https://youtu.be/otherVideo1' }, new Set())).toBeNull();
   });
 
   test('YouTube: matched by video id in any link form, or by title when there is no link', () => {

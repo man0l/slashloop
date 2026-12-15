@@ -61,8 +61,9 @@ export async function socialDiscoveryTick(cfg: SocialConfig, options: DiscoveryO
       );
       const ids = await store.takenReleaseIds(integration.id, recent.map((p) => p.id));
 
-      for (const post of await store.pendingManualPosts(integration.id, now - LOOKUP_WINDOW, now + MATCH_BEFORE)) {
-        if (await resolveManual(post, recent, ids, now)) report.matched++;
+      const pending = await store.pendingManualPosts(integration.id, now - LOOKUP_WINDOW, now + MATCH_BEFORE);
+      for (const post of [...pending]) {
+        if (await resolveManual(post, recent, ids, now, pending)) report.matched++;
       }
 
       const since = integration.discovery_cursor ?? now - LOOKUP_WINDOW;
