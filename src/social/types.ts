@@ -61,6 +61,10 @@ export interface AccountProfile {
   name: string;
   profile: string;
   picture?: string;
+  /** Instagram: follower count and account_type as /me reports them — what
+   *  Trial Reel eligibility is decided from (trial-reels.ts). Absent = not reported. */
+  followers?: number;
+  accountType?: string;
 }
 
 export interface AuthTokenDetails extends AccountProfile {
@@ -218,6 +222,9 @@ export interface SocialIntegrationRow {
    *  considered (NULL = never ran), and when it is listed next (NULL = due now). */
   discovery_cursor?: number | null;
   discovery_next_at?: number | null;
+  /** Instagram: follower count / account_type last read from /me (0038 migration); NULL = not read yet. */
+  followers?: number | null;
+  account_type?: string | null;
 }
 
 export interface SocialRotationRow {

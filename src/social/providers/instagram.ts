@@ -30,6 +30,7 @@
 import { BadBodyError, ReconnectError, RefreshTokenError, TransientProviderError, isTransientError } from '../errors.js';
 import { assertPublicHttpUrl, providerFetch } from '../fetch.js';
 import { metaTime, num } from '../metrics-util.js';
+import { trialGraduation, wantsTrialReel } from '../trial-reels.js';
 import type { AccountProfile, AuthTokenDetails, MetricsContext, PendingCheck, PostDetails, PostMetrics, PostResponse, ProviderPostContext, RecentPost, RecentPostsContext, SocialConfig, SocialProvider } from '../types.js';
 
 const AUTH = 'https://www.instagram.com/oauth/authorize';
@@ -240,6 +241,11 @@ export class InstagramProvider implements SocialProvider {
           // cover_url wins over thumb_offset when both are sent, so only one goes out.
           if (media.thumbnail) params.cover_url = assertPublicHttpUrl(media.thumbnail, 'cover image');
           else params.thumb_offset = String(thumbOffsetMs(ctx.post.settings));
+          // Trial Reel (SLA-1949): shown to non-followers first. Eligibility
+          // was checked when the post was created (trial-reels.ts).
+          if (wantsTrialReel(ctx.post.settings)) {
+            params.trial_params = JSON.stringify({ graduation_strategy: trialGraduation(ctx.post.settings) });
+          }
         }
       } else {
         params.image_url = media.url;
@@ -350,7 +356,7 @@ export class InstagramProvider implements SocialProvider {
   private async withUserInfo(accessToken: string, expiresIn?: number): Promise<AuthTokenDetails> {
     const me = await this.graph<Record<string, any>>(`/me`, {
       access_token: accessToken,
-      fields: 'user_id,username,name,profile_picture_url,account_type',
+      fields: 'user_id,username,name,profile_picture_url,account_type,followers_count',
     });
     const internalId = String(me?.user_id ?? me?.id ?? '');
     if (!internalId) throw new BadBodyError('No Instagram professional account found — switch the account to Business or Creator first');
@@ -362,6 +368,8 @@ export class InstagramProvider implements SocialProvider {
       name: me.name ?? me.username ?? 'Instagram account',
       profile: String(me.username ?? internalId).replace(/^@/, ''),
       picture: me.profile_picture_url,
+      ...(me.followers_count != null && Number.isFinite(Number(me.followers_count)) ? { followers: Number(me.followers_count) } : {}),
+      ...(me.account_type ? { accountType: String(me.account_type) } : {}),
     };
   }
 

@@ -7,6 +7,8 @@
 //          body {thumbnail, postId?} sets the cover, also on published YouTube posts
 //          body {state:'MANUAL', postId?, releaseUrl?, releaseUrls?} marks it posted manually;
 //          each link lands only on the post of its own platform
+//          body {trialReel: boolean, trialGraduation?, postId?} turns Instagram Trial
+//          Reels on/off for the not-yet-published Instagram posts (SLA-1949)
 //   DELETE /api/social/posts?id=<group>  → delete a group (PROCESSING rows survive)
 //
 // Auth: Supabase access token; teams share visibility both ways — every query
@@ -19,7 +21,7 @@ import { corsHeaders, corsPreflight } from '../src/lib/cors.js';
 import { socialStore, visibleOwnerIds, type MediaContent } from '../src/social/index.js';
 import { socialConfigFromEnv } from './social.js';
 import { setPostThumbnail } from '../src/social/thumbnail.js';
-import { applyToOwners, createPost, deleteVisible, listCalendar, markManualVisible, type CreatePostInput } from '../src/social/posting.js';
+import { applyToOwners, createPost, deleteVisible, listCalendar, markManualVisible, setTrialReelVisible, type CreatePostInput } from '../src/social/posting.js';
 import type { GroupWriteResult } from '../src/social/store.js';
 import { publishDateProblem } from '../src/social/publish-window.js';
 
@@ -115,6 +117,10 @@ export async function PATCH(request: Request): Promise<Response> {
     thumbnail?: string;
     /** Limit a thumbnail change (or a manual mark) to one post of the group. */
     postId?: string;
+    /** Publish the group's Instagram Reels as Trial Reels (or back to normal). */
+    trialReel?: boolean;
+    /** With trialReel: SS_PERFORMANCE (default) or MANUAL. */
+    trialGraduation?: string;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -151,6 +157,16 @@ export async function PATCH(request: Request): Promise<Response> {
       return json(has('unsupported') ? 422 : 502, { error: has('unsupported') ? 'not_supported' : 'thumbnail_failed', results }, request);
     }
     return json(200, { results }, request);
+  }
+
+  // Trial Reel toggle (Instagram rows only; eligibility re-checked per account).
+  if (typeof body.trialReel === 'boolean') {
+    const postId = typeof body.postId === 'string' && body.postId ? body.postId : undefined;
+    const result = await setTrialReelVisible(owners, postId ? { postId } : { groupId: id }, body.trialReel, body.trialGraduation);
+    if (!result.ok) return json(result.error === 'not_found' ? 404 : 400, { error: result.error }, request);
+    const { ok: _ok, ...payload } = result;
+    if (!payload.updated.length && payload.processing > 0) return processingGuard({ processing: payload.processing }, payload);
+    return json(payload.updated.length || !payload.skipped.length ? 200 : 422, payload, request);
   }
 
   // Posted manually: the engine skips these rows from now on.

@@ -68,13 +68,16 @@ export async function upsertIntegration(input: {
   token: string;
   refreshToken?: string;
   expiresAt?: number;
+  followers?: number;
+  accountType?: string;
 }): Promise<void> {
   const now = nowSeconds();
   await rawBatch([
     {
       sql: `INSERT INTO social_integrations
-              (id, owner_id, provider, internal_id, profile, name, picture, token, refresh_token, token_expires_at, refresh_needed, disabled, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, 0, ?11, ?11)
+              (id, owner_id, provider, internal_id, profile, name, picture, token, refresh_token, token_expires_at, refresh_needed, disabled, created_at, updated_at,
+               followers, account_type)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, 0, ?11, ?11, ?12, ?13)
             ON CONFLICT (owner_id, provider, internal_id) DO UPDATE SET
               token = excluded.token,
               refresh_token = COALESCE(excluded.refresh_token, social_integrations.refresh_token),
@@ -82,6 +85,8 @@ export async function upsertIntegration(input: {
               profile = excluded.profile,
               name = excluded.name,
               picture = excluded.picture,
+              followers = COALESCE(excluded.followers, social_integrations.followers),
+              account_type = COALESCE(excluded.account_type, social_integrations.account_type),
               refresh_needed = 0,
               disabled = 0,
               error = NULL,
@@ -98,6 +103,8 @@ export async function upsertIntegration(input: {
         input.refreshToken ?? null,
         input.expiresAt ?? null,
         now,
+        input.followers ?? null,
+        input.accountType ?? null,
       ],
     },
   ]);
@@ -171,9 +178,10 @@ function profileStatement(id: string, account: AccountProfile, now: number): Raw
   if (!usableProfile(account)) return undefined;
   return {
     sql: `UPDATE social_integrations
-          SET profile = ?3, name = ?4, picture = COALESCE(?5, picture), profile_synced_at = ?6, profile_sync_misses = 0
+          SET profile = ?3, name = ?4, picture = COALESCE(?5, picture), profile_synced_at = ?6, profile_sync_misses = 0,
+              followers = COALESCE(?7, followers), account_type = COALESCE(?8, account_type)
           WHERE id = ?1 AND internal_id = ?2`,
-    params: [id, account.internalId, account.profile, account.name, account.picture ?? null, now],
+    params: [id, account.internalId, account.profile, account.name, account.picture ?? null, now, account.followers ?? null, account.accountType ?? null],
   };
 }
 
@@ -482,6 +490,22 @@ async function readGroupDates(ownerId: string, groupId: string): Promise<Array<{
 
 function uniqueDates(list: Array<{ publish_date: number }>): number[] {
   return [...new Set(list.map((r) => r.publish_date))].sort((a, b) => a - b);
+}
+
+/** Rewrite one not-yet-published post's settings (the Trial Reel toggle,
+ *  posting.setTrialReelVisible). Returns false when the row is PROCESSING,
+ *  published or gone — nothing was written. */
+export async function updatePostSettings(ownerId: string, id: string, settings: Record<string, unknown>): Promise<boolean> {
+  const results = await rawBatch([
+    {
+      sql: `UPDATE social_posts SET settings = ?3, updated_at = ?4
+            WHERE id = ?1 AND owner_id = ?2 AND state IN ('QUEUE', 'ERROR', 'DRAFT', 'SCRUB')`,
+      params: [id, ownerId, JSON.stringify(settings), nowSeconds()],
+    },
+    { sql: 'SELECT settings FROM social_posts WHERE id = ?1 AND owner_id = ?2', params: [id, ownerId] },
+  ]);
+  const stored = (results[1]?.[0] as { settings?: string | null } | undefined)?.settings;
+  return stored === JSON.stringify(settings);
 }
 
 /** Update a draft/queued group's caption and media. PROCESSING/PUBLISHED

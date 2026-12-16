@@ -44,6 +44,16 @@ workspace-scoped. OAuth connecting happens in the web app, never over MCP.
    later for it takes that post over instead of adding a second one.
    `list_social_posts` returns at most `limit` groups (default 50); narrow it with
    `state` (e.g. `["queued"]`) and `lane`, or page with `truncated.nextFrom`.
+6. Instagram Trial Reels (shown to non-followers first, on the profile only once
+   they graduate): `list_social_accounts` reports per Instagram account
+   `trialReels.eligible` — detected automatically from the account (200+
+   followers for Business/Creator, 1,000+ for personal; `unknown` until the
+   count is read, a few minutes after connecting). Pass `trialReel: true`
+   (optional `trialGraduation`: `SS_PERFORMANCE` default, or `MANUAL`) to
+   `create_social_post` for a single-video post; an ineligible Instagram
+   account is skipped with its reason, other platforms ignore the flag.
+   `set_social_post_trial_reel({ groupId | postId, trialReel })` switches a
+   draft/queued post on or off; `list_social_posts` marks such posts `trialReel: true`.
 
 ## Lanes and rotation
 

@@ -85,6 +85,8 @@ export async function GET(request: Request): Promise<Response> {
         token: account.accessToken,
         refreshToken: account.refreshToken,
         expiresAt: account.expiresIn ? Math.floor(Date.now() / 1000) + account.expiresIn : undefined,
+        followers: account.followers,
+        accountType: account.accountType,
       });
     }
     return bounce('ok', provider, undefined, { handle: auth.profile, existing: Boolean(existing) });

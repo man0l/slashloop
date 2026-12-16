@@ -284,6 +284,15 @@ describe('instagram provider', () => {
       expect((await containerBodies(post([{ type: 'video', url: clip }], { thumbOffsetMs: -5 })))[0].get('thumb_offset')).toBe('1000');
     });
 
+    test('a trial Reel sends trial_params with its graduation strategy (SLA-1949)', async () => {
+      const [auto] = await containerBodies(post([{ type: 'video', url: clip }], { trialReel: true }));
+      expect(JSON.parse(auto.get('trial_params')!)).toEqual({ graduation_strategy: 'SS_PERFORMANCE' });
+      const [manual] = await containerBodies(post([{ type: 'video', url: clip }], { trialReel: true, trialGraduation: 'MANUAL' }));
+      expect(JSON.parse(manual.get('trial_params')!)).toEqual({ graduation_strategy: 'MANUAL' });
+      const [normal] = await containerBodies(post([{ type: 'video', url: clip }]));
+      expect(normal.has('trial_params')).toBe(false);
+    });
+
     test('photos send neither cover param', async () => {
       const [body] = await containerBodies(post([{ type: 'image', url: 'https://cdn.example.com/p.jpg', thumbnail: 'https://cdn.example.com/c.jpg' }]));
       expect(body.has('cover_url')).toBe(false);

@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // MCP Tools: social post scheduler — list_social_accounts, upload_social_media,
 // create_social_upload, create_social_post, list_social_posts, get_social_stats, reschedule_social_post,
-// mark_social_post_manual, delete_social_post, plus the lane/rotation planner: tag_social_account,
+// mark_social_post_manual, set_social_post_trial_reel, delete_social_post, plus the lane/rotation planner: tag_social_account,
 // set_rotation, plan_rotation.
 //
 // The same scheduler the web calendar drives (src/social/*), called in-process:
@@ -38,6 +38,7 @@ import {
   markManualVisible,
   rescheduleVisible,
   scheduleVisible,
+  setTrialReelVisible,
   visibleIntegrations,
   type CalendarGroup,
   type CreatePostInput,
@@ -50,6 +51,7 @@ import { setPostThumbnail, type ThumbnailTarget } from '../social/thumbnail.js';
 import { publishDateProblem } from '../social/publish-window.js';
 import { STATS_BUCKETS, STATS_MODES, getSocialStats, getSocialStatsDay, parseDayQuery, parseStatsQuery } from '../social/stats.js';
 import type { SocialIntegrationRow, SocialRotationRow } from '../social/types.js';
+import { TRIAL_GRADUATIONS, trialEligibility } from '../social/trial-reels.js';
 
 export interface SocialToolDeps {
   /** The authenticated caller, or null on local stdio (no tenant → refused). */
@@ -64,6 +66,7 @@ export interface SocialToolDeps {
   schedule: typeof scheduleVisible;
   deleteGroup: typeof deleteVisible;
   markManual: typeof markManualVisible;
+  setTrialReel: typeof setTrialReelVisible;
   setThumbnail: (owners: string[], target: ThumbnailTarget, thumbnailUrl: string) => ReturnType<typeof setPostThumbnail>;
   /** Owner ids whose accounts the caller may tag: themselves + teammates of workspaces they own. */
   managedOwners: (userId: string) => Promise<string[]>;
@@ -93,6 +96,7 @@ export const defaultSocialDeps: SocialToolDeps = {
   schedule: scheduleVisible,
   deleteGroup: deleteVisible,
   markManual: markManualVisible,
+  setTrialReel: setTrialReelVisible,
   // Lazy: api/social.ts owns the env → SocialConfig mapping and pulls in the HTTP auth stack.
   setThumbnail: async (owners, target, thumbnailUrl) => {
     const { socialConfigFromEnv } = await import('../../api/social.js');
@@ -160,6 +164,7 @@ function presentGroup(group: CalendarGroup) {
       state: p.state,
       releaseUrl: p.releaseUrl,
       error: p.error,
+      ...(p.trialReel ? { trialReel: true } : {}),
       ...(p.metrics ? { metrics: { ...p.metrics, syncedAt: iso(p.metrics.syncedAt) } } : {}),
     })),
   };
@@ -182,7 +187,15 @@ function presentAccount(row: SocialIntegrationRow) {
     primary,
     ...(row.provider === 'pinterest' ? { defaultBoardId: row.default_board_id ?? null } : {}),
     ...presentInsights(row),
+    ...presentTrialReels(row),
   };
+}
+
+/** Instagram only: whether posts to this account can go out as Trial Reels (SLA-1949). */
+function presentTrialReels(row: SocialIntegrationRow) {
+  if (row.provider !== 'instagram') return {};
+  const t = trialEligibility(row);
+  return { trialReels: { eligible: t.eligible, reason: t.reason, followers: t.followers, accountType: t.accountType, minFollowers: t.minFollowers } };
 }
 
 const INSIGHTS_HINTS: Record<string, string> = {
@@ -268,6 +281,8 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
       + 'Returns each account id (use as integrationIds in create_social_post), provider, handle and status: active, reconnect_needed '
       + '(token expired — the user must reconnect in the web app) or disabled. Tokens are never returned. '
       + 'Instagram accounts also carry `insights` (available | unavailable | unknown) with `insightsReason`/`insightsHint` when views/reach/saves/shares cannot be read. '
+      + 'Instagram accounts also carry `trialReels` {eligible, reason: eligible | too_few_followers | unknown, followers, accountType, minFollowers}: '
+      + 'auto-detected from the account (200+ followers for Business/Creator, 1,000+ for personal) — only eligible accounts can take trialReel in create_social_post. '
       + 'Each account also carries `tags`, `lane` and `primary` (see tag_social_account). '
       + 'The top-level `lanes` block answers "which account is in which lane" in one call: per lane its primary, its members (role primary | repost, status) and `healthy` '
       + '(the primary is active); `untagged` lists accounts with no lane. To post to a whole lane, pass its name to create_social_post as `lane`. '
@@ -530,7 +545,9 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
       + 'publishAt is ISO 8601 with an offset (e.g. 2026-11-03T15:00:00Z). Platforms that reject the post (e.g. too many slides) are skipped and reported in `skipped`; '
       + 'the post is still created for the rest. '
       + 'manual=true schedules a post the USER publishes by hand: the auto-poster never posts it, it shows on the calendar at publishAt with state posted_manually '
-      + '(publishAt required, may be in the past to log a post already made; no platform checks, no metadata scrub). Free; no credits charged.',
+      + '(publishAt required, may be in the past to log a post already made; no platform checks, no metadata scrub). '
+      + 'trialReel=true publishes the Instagram Reel as a Trial Reel (shown to non-followers first, not on the profile until it graduates); '
+      + 'only single-video posts to eligible accounts (list_social_accounts `trialReels.eligible`) — an ineligible Instagram account is skipped with its reason, other platforms ignore it. Free; no credits charged.',
     {
       integrationIds: z.array(z.string()).min(1).max(20).optional().describe('Account ids from list_social_accounts. Pass this or `lane`, not both.'),
       lane: z.string().min(1).optional().describe('Lane name (e.g. "alice"): posts to every active account tagged lane:<name>. Pass this or integrationIds, not both.'),
@@ -552,9 +569,11 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
         .record(z.string(), z.record(z.string(), z.unknown()))
         .optional()
         .describe('Per-account provider settings keyed by integration id (e.g. TikTok privacy, Pinterest board, Instagram thumbOffsetMs = Reel cover frame in ms when no thumbnail is set; default 1000).'),
+      trialReel: z.boolean().optional().describe('Instagram: publish as a Trial Reel (non-followers first). Eligible accounts only; single video.'),
+      trialGraduation: z.enum(TRIAL_GRADUATIONS).optional().describe('With trialReel: SS_PERFORMANCE (default — Instagram shares it with followers if it performs well) or MANUAL (the user graduates it in the app).'),
     },
     { readOnlyHint: false },
-    ({ integrationIds, lane, content, media, publishAt, stripMetadata, manual, settings }) => withCaller(async ({ userId, email }) => {
+    ({ integrationIds, lane, content, media, publishAt, stripMetadata, manual, settings, trialReel, trialGraduation }) => withCaller(async ({ userId, email }) => {
       if ((integrationIds?.length ? 1 : 0) + (lane !== undefined ? 1 : 0) !== 1) {
         return text({ error: 'invalid_target', message: 'Pass exactly one of integrationIds or lane.' }, true);
       }
@@ -602,6 +621,8 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
         stripMetadata,
         manual,
         settings,
+        trialReel,
+        trialGraduation,
       });
       if (!result.ok) {
         return text({ error: result.error, ...(result.skipped ? { skipped: result.skipped } : {}), message: createErrorMessage(result.error) }, true);
@@ -811,6 +832,34 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
         return text({ error: 'not_found', message: 'Nothing to mark: unknown id, or every post is already published.', ...target }, true);
       }
       return text({ ...target, state: 'posted_manually', marked: result.count, linked: result.linked });
+    }),
+  );
+
+  // ---- set_social_post_trial_reel ----
+  server.tool(
+    'set_social_post_trial_reel',
+    'Turn Instagram TRIAL REEL on (or off) for a post that has not gone out yet (draft, queued, scrubbing or errored). A Trial Reel is shown to non-followers first '
+      + 'and joins the profile only when it graduates. Pass groupId for every Instagram post in the group, or postId for one. Turning it on re-checks each account: '
+      + 'eligible = 200+ followers for Business/Creator, 1,000+ for personal (list_social_accounts `trialReels`), and the post must be a single video — '
+      + 'an ineligible post stays a normal Reel and is listed in `skipped`. Other platforms in the group are untouched. Free.',
+    {
+      groupId: z.string().min(1).optional().describe('groupId from list_social_posts — every Instagram post in the group.'),
+      postId: z.string().min(1).optional().describe('A single post id (posts[].id from list_social_posts) instead of the whole group.'),
+      trialReel: z.boolean().describe('true = publish as a Trial Reel; false = publish as a normal Reel.'),
+      trialGraduation: z.enum(TRIAL_GRADUATIONS).optional().describe('With trialReel=true: SS_PERFORMANCE (default) or MANUAL.'),
+    },
+    { readOnlyHint: false },
+    ({ groupId, postId, trialReel, trialGraduation }) => withCaller(async ({ userId, email }) => {
+      if (!groupId && !postId) return text({ error: 'missing_target', message: 'Pass groupId or postId.' }, true);
+      const owners = await d.resolveOwners(userId, email);
+      const target = postId ? { postId } : { groupId };
+      const result = await d.setTrialReel(owners, target, trialReel, trialGraduation);
+      if (!result.ok) {
+        const message = result.error === 'no_instagram_posts' ? 'This group has no Instagram post.' : 'Unknown groupId/postId.';
+        return text({ error: result.error, message, ...target }, true);
+      }
+      if (!result.updated.length && result.processing > 0) return text({ error: 'processing', message: PROCESSING_MESSAGE, ...target }, true);
+      return text({ ...target, trialReel, updated: result.updated, skipped: result.skipped }, !result.updated.length && result.skipped.length > 0);
     }),
   );
 
