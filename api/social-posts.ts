@@ -166,7 +166,7 @@ export async function PATCH(request: Request): Promise<Response> {
     if (!result.ok) return json(result.error === 'not_found' ? 404 : 400, { error: result.error }, request);
     const { ok: _ok, ...payload } = result;
     if (!payload.updated.length && payload.processing > 0) return processingGuard({ processing: payload.processing }, payload);
-    return json(payload.updated.length || !payload.skipped.length ? 200 : 422, payload, request);
+    return json(200, payload, request);
   }
 
   // Posted manually: the engine skips these rows from now on.
