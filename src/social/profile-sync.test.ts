@@ -33,6 +33,7 @@ beforeEach(() => {
   db.exec(readFileSync(new URL('../../prisma/d1-migrations/0005_social_scheduler.sql', import.meta.url), 'utf8'));
   db.exec(readFileSync(new URL('../../prisma/d1-migrations/0034_social_profile_sync.sql', import.meta.url), 'utf8'));
   db.exec(readFileSync(new URL('../../prisma/d1-migrations/0035_social_profile_sync_misses.sql', import.meta.url), 'utf8'));
+  db.exec(readFileSync(new URL('../../prisma/d1-migrations/0038_social_trial_reels.sql', import.meta.url), 'utf8'));
   setActiveClient({} as never, async (statements) =>
     statements.map((st) => db.query(st.sql).all(...((st.params ?? []) as never[])) as unknown[]),
   );

@@ -13,6 +13,7 @@
 
 import { verifySupabaseJwt } from '../remote/auth.js';
 import { parseStoredTags, laneAndPrimary } from '../src/social/rotation.js';
+import { trialEligibility } from '../src/social/trial-reels.js';
 import { corsHeaders, corsPreflight } from '../src/lib/cors.js';
 import { signOAuthState, socialStore, getProvider, visibleOwnerIds, managedOwnerIds, createRegistry, type SocialConfig, type ProviderId } from '../src/social/index.js';
 
@@ -224,6 +225,8 @@ export function sanitizeIntegration(row: {
   disabled: number;
   error: string | null;
   tags?: string | null;
+  followers?: number | null;
+  account_type?: string | null;
 }) {
   const tags = parseStoredTags(row.tags);
   const { lane, primary } = laneAndPrimary(tags);
@@ -239,5 +242,6 @@ export function sanitizeIntegration(row: {
     tags,
     lane,
     primary,
+    ...(row.provider === 'instagram' ? { trialReels: trialEligibility(row) } : {}),
   };
 }

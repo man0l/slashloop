@@ -9,6 +9,7 @@ import * as socialStore from './store.js';
 import type { GroupWriteResult } from './store.js';
 import { laneAndPrimary, parseStoredTags } from './rotation.js';
 import { routeLinks, type LinkRouteError } from './links.js';
+import { TRIAL_GRADUATIONS, trialGraduation, trialReelProblem, wantsTrialReel, type TrialGraduation } from './trial-reels.js';
 import { METRIC_KEYS } from './types.js';
 import type { MediaContent, MetricKey, ProviderId, SocialIntegrationRow, SocialPostRow } from './types.js';
 
@@ -34,6 +35,8 @@ export interface CalendarGroup {
     releaseUrl: string | null;
     error: string | null;
     needsReconnect?: boolean;
+    /** Instagram: goes out (or went out) as a Trial Reel — non-followers first. */
+    trialReel?: true;
     /** Published posts only, once synced (src/social/metrics.ts). */
     metrics?: Record<MetricKey, number | null> & {
       syncedAt: number;
@@ -80,6 +83,7 @@ export function groupRows(rows: SocialPostRow[]): CalendarGroup[] {
       state: row.state,
       releaseUrl: row.release_url ?? null,
       error: row.error ?? null,
+      ...(row.provider === 'instagram' && wantsTrialReel(safeSettings(row.settings)) ? { trialReel: true as const } : {}),
       ...(row.metrics_synced_at
         ? {
             metrics: {
@@ -119,6 +123,16 @@ function adoptThumbnails(shown: MediaContent[], other: MediaContent[]): void {
     const o = other[i];
     if (!m.thumbnail && o?.thumbnail && o.url === m.url) m.thumbnail = o.thumbnail;
   });
+}
+
+function safeSettings(raw: string | null | undefined): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
 }
 
 function safeMedia(raw: unknown): MediaContent[] {
@@ -168,6 +182,12 @@ export interface CreatePostInput {
    *  reconnect (no token is used). */
   manual?: boolean;
   settings?: Record<string, Record<string, unknown>>;
+  /** Publish the Instagram Reel(s) of this post as Trial Reels (SLA-1949). An
+   *  Instagram account that is not eligible (trial-reels.ts) is skipped with
+   *  its reason; other platforms ignore it. Same as settings[id].trialReel. */
+  trialReel?: boolean;
+  /** SS_PERFORMANCE (default: Instagram graduates it when it performs) or MANUAL. */
+  trialGraduation?: string;
 }
 
 export type CreatePostResult =
@@ -178,6 +198,14 @@ export type CreatePostResult =
 function withDefaultBoard(integration: SocialIntegrationRow, settings: Record<string, unknown>): Record<string, unknown> {
   if (integration.provider !== 'pinterest' || !integration.default_board_id || settings.boardId) return settings;
   return { ...settings, boardId: integration.default_board_id };
+}
+
+/** An Instagram row asked to go out as a trial carries trialReel + its
+ *  graduation strategy; every other row keeps its settings as given. */
+function withTrialReel(integration: SocialIntegrationRow, settings: Record<string, unknown>, body: CreatePostInput): Record<string, unknown> {
+  if (integration.provider !== 'instagram' || body.manual) return settings;
+  if (!body.trialReel && !wantsTrialReel(settings)) return settings;
+  return { ...settings, trialReel: true, trialGraduation: trialGraduation({ trialGraduation: body.trialGraduation ?? settings.trialGraduation }) };
 }
 
 /**
@@ -221,11 +249,14 @@ export async function createPost(
 
   const registry = createRegistry({});
   const settingsByIntegration = body.settings ?? {};
+  const settingsFor = (integration: SocialIntegrationRow) =>
+    withTrialReel(integration, withDefaultBoard(integration, settingsByIntegration[integration.id] ?? {}), body);
   const valid: typeof selected = [];
   const skipped: Array<{ provider: string; message: string }> = [];
   for (const integration of selected) {
-    const settings = withDefaultBoard(integration, settingsByIntegration[integration.id] ?? {});
-    const validity = manual ? true : getProvider(registry, integration.provider).checkValidity({ message: body.content, settings, media });
+    const settings = settingsFor(integration);
+    let validity = manual ? true : getProvider(registry, integration.provider).checkValidity({ message: body.content, settings, media });
+    if (validity === true && integration.provider === 'instagram' && wantsTrialReel(settings)) validity = trialReelProblem(integration, media) ?? true;
     if (validity === true) valid.push(integration);
     else skipped.push({ provider: integration.provider, message: validity });
   }
@@ -240,7 +271,7 @@ export async function createPost(
       integration,
       publishDate,
       content: body.content!.trim(),
-      settings: withDefaultBoard(integration, settingsByIntegration[integration.id] ?? {}),
+      settings: settingsFor(integration),
       media,
       state: asDraft ? ('DRAFT' as const) : manual ? ('MANUAL' as const) : media.some((m) => m.scrub) ? ('SCRUB' as const) : ('QUEUE' as const),
     })),
@@ -304,6 +335,61 @@ export async function markManualVisible(owners: string[], target: { groupId?: st
   const { processing, count } = await applyToOwners(owners, 'marked', (ownerId) => socialStore.markGroupManual(ownerId, target, links));
   const linked = processing > 0 || count === 0 ? [] : [...links].map(([postId, releaseUrl]) => ({ postId, provider: providerOf.get(postId)!, releaseUrl }));
   return { ok: true, processing, count, linked };
+}
+
+// ── trial reels ─────────────────────────────────────────────────────────────
+
+export type TrialReelResult =
+  | { ok: true; updated: Array<{ postId: string; profile: string | null }>; skipped: Array<{ postId: string; profile: string | null; message: string }>; processing: number }
+  | { ok: false; error: 'not_found' | 'no_instagram_posts' | 'invalid_graduation' };
+
+/**
+ * Turn the Trial Reel flag on (or off) for the Instagram posts of a group
+ * that have not gone out yet. Turning it on re-checks each account's
+ * eligibility; an ineligible account's post is left as a normal Reel and
+ * reported in `skipped`. Other platforms in the group are untouched.
+ */
+export async function setTrialReelVisible(
+  owners: string[],
+  target: { groupId?: string; postId?: string },
+  enabled: boolean,
+  graduation?: string,
+): Promise<TrialReelResult> {
+  if (graduation !== undefined && !(TRIAL_GRADUATIONS as readonly string[]).includes(graduation.toUpperCase())) {
+    return { ok: false, error: 'invalid_graduation' };
+  }
+  const rows = (await Promise.all(owners.map((ownerId) => socialStore.listGroupRows(ownerId, target)))).flat();
+  if (!rows.length) return { ok: false, error: 'not_found' };
+  const instagram = rows.filter((r) => r.provider === 'instagram');
+  if (!instagram.length) return { ok: false, error: 'no_instagram_posts' };
+
+  const integrations = new Map((await visibleIntegrations(owners, false)).map((i) => [i.id, i]));
+  const result = { ok: true as const, updated: [] as Array<{ postId: string; profile: string | null }>, skipped: [] as Array<{ postId: string; profile: string | null; message: string }>, processing: 0 };
+  for (const row of instagram) {
+    const integration = integrations.get(row.integration_id);
+    const profile = integration?.profile ?? row.account_profile ?? null;
+    if (row.state === 'PROCESSING') {
+      result.processing++;
+      continue;
+    }
+    if (!['QUEUE', 'ERROR', 'DRAFT', 'SCRUB'].includes(row.state)) {
+      result.skipped.push({ postId: row.id, profile, message: `already ${row.state === 'MANUAL' ? 'posted manually' : row.state.toLowerCase()}` });
+      continue;
+    }
+    const { trialReel: _t, trialGraduation: _g, ...rest } = safeSettings(row.settings);
+    let next: Record<string, unknown> = rest;
+    if (enabled) {
+      const problem = integration ? trialReelProblem(integration, safeMedia(row.media)) : 'account not found';
+      if (problem) {
+        result.skipped.push({ postId: row.id, profile, message: problem });
+        continue;
+      }
+      next = { ...rest, trialReel: true, trialGraduation: trialGraduation({ trialGraduation: graduation }) as TrialGraduation };
+    }
+    if (await socialStore.updatePostSettings(row.owner_id, row.id, next)) result.updated.push({ postId: row.id, profile });
+    else result.skipped.push({ postId: row.id, profile, message: 'changed while updating — retry' });
+  }
+  return result;
 }
 
 /** PROCESSING rows survive; `processing` > 0 means some rows stayed. */
