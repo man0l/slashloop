@@ -279,6 +279,10 @@ export interface SocialPostRow {
   metrics_synced_at?: number | null;
   metrics_next_at?: number | null;
   metrics_error?: string | null;
+  /** 0039: when the platform confirmed the post deleted (metrics.ts); NULL = live. */
+  deleted_at?: number | null;
+  /** 0039, MANUAL rows: JSON SuggestionState (suggestions.ts). */
+  suggestion?: string | null;
   /** Joined from social_integrations on calendar reads (store.listPostsInRange/listDrafts). */
   account_name?: string | null;
   account_profile?: string | null;

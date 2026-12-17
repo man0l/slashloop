@@ -10,6 +10,8 @@
 //          each link lands only on the post of its own platform
 //          body {trialReel: boolean, trialGraduation?, postId?} turns Instagram Trial
 //          Reels on/off for the not-yet-published Instagram posts (SLA-1949)
+//          body {suggestion:'accept'|'reject', postId} answers a manual post's
+//          "is this your post?" suggestion (SLA-1955, src/social/suggestions.ts)
 //   DELETE /api/social/posts?id=<group>  → delete a group (PROCESSING rows survive)
 //
 // Auth: Supabase access token; teams share visibility both ways — every query
@@ -22,6 +24,7 @@ import { corsHeaders, corsPreflight } from '../src/lib/cors.js';
 import { socialStore, visibleOwnerIds, type MediaContent } from '../src/social/index.js';
 import { socialConfigFromEnv } from './social.js';
 import { setPostThumbnail } from '../src/social/thumbnail.js';
+import { answerSuggestion } from '../src/social/suggestions.js';
 import { applyToOwners, createPost, deleteVisible, listCalendar, markManualVisible, setTrialReelVisible, type CreatePostInput } from '../src/social/posting.js';
 import type { GroupWriteResult } from '../src/social/store.js';
 import { publishDateProblem } from '../src/social/publish-window.js';
@@ -123,6 +126,8 @@ export async function PATCH(request: Request): Promise<Response> {
     trialReel?: boolean;
     /** With trialReel: SS_PERFORMANCE (default) or MANUAL. */
     trialGraduation?: string;
+    /** The user's answer to postId's "is this your post?" suggestion. */
+    suggestion?: string;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -168,6 +173,18 @@ export async function PATCH(request: Request): Promise<Response> {
     if (!result.ok) return json(result.error === 'not_found' ? 404 : 400, { error: result.error }, request);
     const { ok: _ok, ...payload } = result;
     if (!payload.updated.length && payload.processing > 0) return processingGuard({ processing: payload.processing }, payload);
+    return json(200, payload, request);
+  }
+
+  // "Is this your post?" — yes links the suggested post, no rules it out.
+  if (body.suggestion === 'accept' || body.suggestion === 'reject') {
+    if (typeof body.postId !== 'string' || !body.postId) return json(400, { error: 'missing_post_id' }, request);
+    const result = await answerSuggestion(owners, body.postId, body.suggestion === 'accept');
+    if (!result.ok) {
+      const message = result.error === 'taken' ? 'That post is already linked to another post on the calendar.' : 'There is nothing to confirm on this post any more.';
+      return json(result.error === 'taken' ? 409 : 404, { error: result.error, message }, request);
+    }
+    const { ok: _ok, ...payload } = result;
     return json(200, payload, request);
   }
 

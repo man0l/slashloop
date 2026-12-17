@@ -24,7 +24,7 @@ const CAPTION = 'The one SAT trick nobody told you about #satprep';
 let db: Database;
 
 const migrations = ['0005_social_scheduler.sql', '0025_social_lanes.sql', '0026_social_post_metrics.sql', '0027_social_post_more_metrics.sql',
-  '0029_social_insights_status.sql', '0031_social_post_metrics_daily.sql', '0032_social_default_board.sql', '0036_social_post_discovery.sql'];
+  '0029_social_insights_status.sql', '0031_social_post_metrics_daily.sql', '0032_social_default_board.sql', '0036_social_post_discovery.sql', '0039_social_post_deleted_and_suggestions.sql'];
 
 function addIntegration(id: string, provider = 'instagram') {
   db.run(
@@ -65,7 +65,7 @@ describe('socialDiscoveryTick', () => {
       ig('ig-ancient', NOW - 40 * D), // before the backfill window
     ]);
     try {
-      expect(await socialDiscoveryTick({}, { nowSeconds: NOW })).toEqual({ due: 1, imported: 1, matched: 0, failed: 0 });
+      expect(await socialDiscoveryTick({}, { nowSeconds: NOW })).toEqual({ due: 1, imported: 1, matched: 0, suggested: 0, failed: 0 });
     } finally {
       list.mockRestore();
     }
@@ -101,7 +101,7 @@ describe('socialDiscoveryTick', () => {
       await socialDiscoveryTick({}, { nowSeconds: NOW });
       db.run("DELETE FROM social_posts WHERE release_id = 'ig-hand'");
       const later = NOW + DISCOVERY_INTERVAL;
-      expect(await socialDiscoveryTick({}, { nowSeconds: later })).toEqual({ due: 1, imported: 1, matched: 0, failed: 0 });
+      expect(await socialDiscoveryTick({}, { nowSeconds: later })).toEqual({ due: 1, imported: 1, matched: 0, suggested: 0, failed: 0 });
       expect(byRelease('ig-young')?.state).toBe('PUBLISHED');
       expect(byRelease('ig-hand')).toBeNull();
       expect(account().discovery_cursor).toBe(later - DISCOVERY_GRACE);
@@ -114,7 +114,7 @@ describe('socialDiscoveryTick', () => {
     addPost('manual', 'MANUAL', NOW - 4 * H);
     const list = spyOn(InstagramProvider.prototype, 'recentPosts').mockResolvedValue([ig('ig-hand', NOW - 3 * H), ig('ig-other', NOW - 5 * H, 'a different reel entirely, new words')]);
     try {
-      expect(await socialDiscoveryTick({}, { nowSeconds: NOW })).toEqual({ due: 1, imported: 1, matched: 1, failed: 0 });
+      expect(await socialDiscoveryTick({}, { nowSeconds: NOW })).toEqual({ due: 1, imported: 1, matched: 1, suggested: 0, failed: 0 });
     } finally {
       list.mockRestore();
     }
@@ -193,7 +193,7 @@ describe('socialDiscoveryTick', () => {
     db.run("UPDATE social_integrations SET refresh_needed = 1 WHERE id = 'ig-off'");
     const list = spyOn(InstagramProvider.prototype, 'recentPosts').mockRejectedValue(new Error('graph down'));
     try {
-      expect(await socialDiscoveryTick({}, { nowSeconds: NOW })).toEqual({ due: 1, imported: 0, matched: 0, failed: 1 });
+      expect(await socialDiscoveryTick({}, { nowSeconds: NOW })).toEqual({ due: 1, imported: 0, matched: 0, suggested: 0, failed: 1 });
       expect(list).toHaveBeenCalledTimes(1);
       expect(account()).toEqual({ discovery_cursor: null, discovery_next_at: NOW + DISCOVERY_INTERVAL });
     } finally {

@@ -811,9 +811,60 @@ export async function markDiscovered(id: string, cursor: number, nextAt: number)
   await rawBatch([{ sql: 'UPDATE social_integrations SET discovery_cursor = ?2, discovery_next_at = ?3 WHERE id = ?1', params: [id, cursor, nextAt] }]);
 }
 
+/** List these accounts on the next cron tick (a post was just logged as
+ *  posted by hand: its suggestion should not wait out DISCOVERY_INTERVAL). */
+export async function discoverSoon(integrationIds: string[], now = nowSeconds()): Promise<void> {
+  if (!integrationIds.length) return;
+  const list = integrationIds.map((_, i) => `?${i + 2}`).join(', ');
+  await rawBatch([
+    { sql: `UPDATE social_integrations SET discovery_next_at = ?1 WHERE id IN (${list}) AND COALESCE(discovery_next_at, 0) > ?1`, params: [now, ...integrationIds] },
+  ]);
+}
+
 /** The listing failed: keep the cursor (nothing is skipped), retry at `nextAt`. */
 export async function markDiscoveryFailed(id: string, nextAt: number): Promise<void> {
   await rawBatch([{ sql: 'UPDATE social_integrations SET discovery_next_at = ?2 WHERE id = ?1', params: [id, nextAt] }]);
+}
+
+/** Live posts of the account published inside the listed range that the
+ *  listing no longer shows (likely deleted): their next metrics read — the
+ *  one that confirms a deletion — moves up to `now`. A post read in the last
+ *  two hours waits (Instagram leaves un-graduated Trial Reels out of the
+ *  listing; those must not be re-read every run). */
+export async function recheckUnlisted(integrationId: string, listedIds: string[], from: number, until: number, now = nowSeconds()): Promise<void> {
+  const list = listedIds.map((_, i) => `?${i + 5}`).join(', ');
+  await rawBatch([
+    {
+      sql: `UPDATE social_posts SET metrics_next_at = ?4
+            WHERE integration_id = ?1 AND state = 'PUBLISHED' AND release_id IS NOT NULL AND deleted_at IS NULL
+              AND metrics_next_at IS NOT NULL AND metrics_next_at > ?4 AND COALESCE(metrics_synced_at, 0) < ?4 - 7200
+              AND published_at >= ?2 AND published_at <= ?3${list ? ` AND release_id NOT IN (${list})` : ''}`,
+      params: [integrationId, from, until, now, ...listedIds],
+    },
+  ]);
+}
+
+// ── "is this your post?" suggestions (suggestions.ts) ──────────────────────
+
+/** The other accounts' rows of these groups — a post the user cross-posted
+ *  by hand went out on each platform at about the same time. */
+export async function groupSiblings(groupIds: string[], integrationId: string): Promise<SocialPostRow[]> {
+  if (!groupIds.length) return [];
+  const list = groupIds.map((_, i) => `?${i + 2}`).join(', ');
+  return rows<SocialPostRow>(
+    await rawBatch([{ sql: `SELECT * FROM social_posts WHERE integration_id != ?1 AND group_id IN (${list})`, params: [integrationId, ...groupIds] }]),
+  );
+}
+
+/** Store each row's suggestion state; rows no longer pending are left alone. */
+export async function saveSuggestions(updates: Array<{ id: string; suggestion: string | null }>): Promise<void> {
+  if (!updates.length) return;
+  await rawBatch(
+    updates.map((u) => ({
+      sql: "UPDATE social_posts SET suggestion = ?2 WHERE id = ?1 AND state = 'MANUAL' AND release_id IS NULL",
+      params: [u.id, u.suggestion],
+    })),
+  );
 }
 
 export async function deleteGroup(ownerId: string, groupId: string): Promise<GroupWriteResult & { deleted: number }> {
@@ -915,6 +966,8 @@ export interface MetricsUpdate {
   /** Present = YouTube Analytics answered; absent keeps the stored retention. */
   retention?: PostRetention;
   error?: string | null;
+  /** The platform confirmed the post deleted: deleted_at is stamped (kept if already set). */
+  deleted?: boolean;
   nextAt: number | null;
 }
 
@@ -927,7 +980,7 @@ export async function saveMetrics(updates: MetricsUpdate[], now = nowSeconds()):
       u.metrics
         ? {
             sql: `UPDATE social_posts SET ${METRIC_KEYS.map((k, i) => `${k} = ?${i + 4}`).join(', ')}, metrics_synced_at = ?2,
-                    metrics_next_at = ?3, metrics_error = NULL${
+                    metrics_next_at = ?3, metrics_error = NULL, deleted_at = NULL${
                       u.retention
                         ? `, engaged_views = ?${METRIC_KEYS.length + 4}, avg_view_pct = ?${METRIC_KEYS.length + 5}, avg_view_secs = ?${METRIC_KEYS.length + 6},
                     stayed_to_watch = ?${METRIC_KEYS.length + 7}, retention_curve = ?${METRIC_KEYS.length + 8}`
@@ -944,8 +997,8 @@ export async function saveMetrics(updates: MetricsUpdate[], now = nowSeconds()):
             ],
           }
         : {
-            sql: 'UPDATE social_posts SET metrics_next_at = ?2, metrics_error = ?3 WHERE id = ?1',
-            params: [u.id, u.nextAt, (u.error ?? '').slice(0, 300) || null],
+            sql: `UPDATE social_posts SET metrics_next_at = ?2, metrics_error = ?3${u.deleted ? ', deleted_at = COALESCE(deleted_at, ?4)' : ''} WHERE id = ?1`,
+            params: [u.id, u.nextAt, (u.error ?? '').slice(0, 300) || null, ...(u.deleted ? [now] : [])],
           },
     );
     // Today's snapshot for the stats chart; a later sync the same UTC day overwrites it.

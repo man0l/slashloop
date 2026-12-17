@@ -66,7 +66,7 @@ async function createDraft(owner = 'alice', integrationIds = ['tt-a']) {
 
 beforeEach(() => {
   db = new Database(':memory:');
-  for (const f of ['0005_social_scheduler.sql', '0025_social_lanes.sql', '0026_social_post_metrics.sql', '0029_social_insights_status.sql', '0032_social_default_board.sql', '0033_social_manual_links.sql']) {
+  for (const f of ['0005_social_scheduler.sql', '0025_social_lanes.sql', '0026_social_post_metrics.sql', '0029_social_insights_status.sql', '0032_social_default_board.sql', '0033_social_manual_links.sql', '0036_social_post_discovery.sql', '0039_social_post_deleted_and_suggestions.sql']) {
     db.exec(readFileSync(new URL(`../../prisma/d1-migrations/${f}`, import.meta.url), 'utf8'));
   }
   setActiveClient({} as never, async (statements) => statements.map((st) => db.query(st.sql).all(...((st.params ?? []) as never[])) as unknown[]));

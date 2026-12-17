@@ -23,7 +23,7 @@ const CAPTION = 'Three habits that fixed my skin in 30 days #skincare';
 let db: Database;
 
 const migrations = ['0005_social_scheduler.sql', '0025_social_lanes.sql', '0026_social_post_metrics.sql', '0027_social_post_more_metrics.sql',
-  '0029_social_insights_status.sql', '0031_social_post_metrics_daily.sql', '0032_social_default_board.sql'];
+  '0029_social_insights_status.sql', '0031_social_post_metrics_daily.sql', '0032_social_default_board.sql', '0039_social_post_deleted_and_suggestions.sql'];
 
 function addIntegration(id: string, provider: string) {
   db.run(

@@ -12,7 +12,8 @@
 // Past the window the post gets one last sync and is never read again
 // (metrics_next_at = NULL): old posts' stats stay as last synced. A post the
 // platform reports deleted twice in a row (an hour apart, so a lagging replica
-// on a fresh upload cannot trip it) is frozen the same way (SLA-1810).
+// on a fresh upload cannot trip it) is frozen the same way (SLA-1810) and
+// stamped deleted_at, so the calendar shows it as "Deleted" (SLA-1955).
 //
 // A post whose stats the app may not read (Facebook #10) keeps its counters
 // and is retried daily as metrics_unavailable, quietly.
@@ -117,7 +118,7 @@ export async function socialMetricsTick(cfg: SocialConfig, options: MetricsTickO
         // an hour, then stop reading the post for good.
         const confirmed = post.metrics_error?.startsWith(NOT_FOUND) ?? false;
         console.info(`[social] metrics ${post.provider} post ${post.id}: not found on the platform${confirmed ? ', frozen' : ', rechecking in 1h'}`);
-        updates.push(confirmed ? { id: post.id, error: DELETED, nextAt: null } : { id: post.id, error: NOT_FOUND, nextAt: nextAt === null ? null : now + HOUR });
+        updates.push(confirmed ? { id: post.id, error: DELETED, deleted: true, nextAt: null } : { id: post.id, error: NOT_FOUND, nextAt: nextAt === null ? null : now + HOUR });
         report.gone++;
         continue;
       }

@@ -52,7 +52,7 @@ const series = async (q: Partial<StatsQuery> = {}, owners = ['alice']) => {
 
 beforeEach(() => {
   db = new Database(':memory:');
-  for (const f of ['0005_social_scheduler.sql', '0025_social_lanes.sql', '0026_social_post_metrics.sql', '0027_social_post_more_metrics.sql', '0030_social_post_retention.sql', '0031_social_post_metrics_daily.sql']) migration(f);
+  for (const f of ['0005_social_scheduler.sql', '0025_social_lanes.sql', '0026_social_post_metrics.sql', '0027_social_post_more_metrics.sql', '0030_social_post_retention.sql', '0031_social_post_metrics_daily.sql', '0039_social_post_deleted_and_suggestions.sql']) migration(f);
   setActiveClient({} as never, async (statements) => statements.map((st) => db.query(st.sql).all(...((st.params ?? []) as never[])) as unknown[]));
   addIntegration('yt', 'alice', 'youtube', '["lane:spoon","primary"]');
   addIntegration('ig', 'alice', 'instagram');
