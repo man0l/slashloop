@@ -171,6 +171,8 @@ const ROUTES: Route[] = [
   { re: /^\/api\/app\/config$/, mod: appPair },
   { re: /^\/api\/app\/pair$/, mod: appPair, inject: { action: 'mint' } },
   { re: /^\/api\/app\/pair\/redeem$/, mod: appPair, inject: { action: 'redeem' } },
+  { re: /^\/api\/app\/apple$/, mod: appPair, inject: { action: 'apple' } },
+  { re: /^\/api\/app\/account$/, mod: appPair },
   // Public tools lookup gate (src/cf/tools-lookup.ts): anonymous, Turnstile + limits inside.
   { re: /^\/api\/tools\/lookup$/, mod: toolsLookup },
   { re: /^\/api\/tools\/lookup\/[^/]+$/, mod: toolsLookup },
