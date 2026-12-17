@@ -304,6 +304,20 @@ describe('list_social_posts', () => {
     expect(body.posts[0].posts[0].account).toEqual({ id: 'tt-a', name: 'tt-a name', profile: 'tt-a_handle', lane: null });
   });
 
+  test('shows deleted posts and the "is this your post?" suggestion (SLA-1955)', async () => {
+    const gone = (await call('create_social_post', { integrationIds: ['tt-a'], content: 'flop', media: [IMG], publishAt: FUTURE })).body.groupId;
+    const hand = (await call('create_social_post', { integrationIds: ['tt-a'], content: 'by hand', media: [IMG], publishAt: '2026-11-04T15:00:00Z', manual: true })).body.groupId;
+    const at = Date.parse('2026-11-04T12:00:00Z') / 1000;
+    db.run("UPDATE social_posts SET state = 'PUBLISHED', release_url = 'https://x/flop', deleted_at = ? WHERE group_id = ?", [at, gone]);
+    db.run('UPDATE social_posts SET suggestion = ? WHERE group_id = ?', [JSON.stringify({ candidate: { releaseId: 'r1', url: 'https://x/r1', publishedAt: at, text: 'typed by hand' }, rejected: [] }), hand]);
+
+    const { body } = await call('list_social_posts', { from: '2026-11-01T00:00:00Z', to: '2026-11-30T00:00:00Z' });
+    const post = (g: string) => body.posts.find((p: { groupId: string }) => p.groupId === g).posts[0];
+    expect(post(gone)).toMatchObject({ deleted: true, deletedAt: '2026-11-04T12:00:00.000Z' });
+    expect(post(hand).suggestion).toEqual({ url: 'https://x/r1', publishedAt: '2026-11-04T12:00:00.000Z', text: 'typed by hand' });
+    expect(post(hand).deleted).toBeUndefined();
+  });
+
   test('limit caps each list and reports truncated + nextFrom; paging with nextFrom reads the rest', async () => {
     const times = ['2026-11-03T15:00:00Z', '2026-11-04T15:00:00Z', '2026-11-05T15:00:00Z'];
     const ids: string[] = [];
