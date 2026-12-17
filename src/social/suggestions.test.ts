@@ -1,5 +1,6 @@
-// SLA-1955: a reel posted by hand with a retyped caption, a day before its
-// planned time, gets an "is this your post?" suggestion the user answers; a
+// SLA-1955: a reel posted by hand with a retyped caption, off its planned
+// time, gets an "is this your post?" suggestion the user answers — but a post
+// that went out a day ahead of a plan is another post, imported on its own; a
 // post the user deleted on the platform reads "Deleted" on the calendar.
 // Real store + migrations in an in-memory SQLite; only the platform calls are stubbed.
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
@@ -19,8 +20,8 @@ const NOW = 1_800_000_000;
 const MIN = 60;
 const H = 3600;
 const D = 24 * H;
-// The production case (sloane.satprep, 17 Dec): planned for the next day with
-// one caption, posted that morning with another.
+// The production case (sloane.satprep, 17 Dec): a reel posted by hand on the
+// 17th, a different one planned "Post manually" for the 18th.
 const PLANNED = 'this one was on the December SAT. 13 or −13? #sat #digitalsat #satmath';
 const POSTED = 'This problem showed up on the December SAT. \n\n#satprep #sat';
 let db: Database;
@@ -71,8 +72,25 @@ afterEach(() => {
 });
 
 describe('"is this your post?" suggestions', () => {
-  test('a retyped caption posted a day early is suggested, and Yes links it (adopting the import)', async () => {
+  test('a post that went out a day before a planned row is imported on its own, not suggested for it', async () => {
     addPost('manual', 'MANUAL', NOW + 26 * H, { group: 'g-plan' });
+    // A candidate filed before this rule is cleared too.
+    db.run("UPDATE social_posts SET suggestion = ? WHERE id = 'manual'", [JSON.stringify({ candidate: { releaseId: 'hand', url: 'u', publishedAt: NOW - 30 * MIN, text: POSTED }, rejected: [] })]);
+    const report = await discover([ig('hand', NOW - 30 * MIN, POSTED)]);
+    expect(report).toMatchObject({ imported: 1, matched: 0, suggested: 0 });
+    expect(row('manual')).toMatchObject({ state: 'MANUAL', suggestion: null });
+    expect(calendarPost('manual')!.suggestion).toBeUndefined();
+    expect(db.query("SELECT release_id, settings FROM social_posts WHERE id != 'manual'").all()).toEqual([{ release_id: 'hand', settings: '{"discovered":true}' }]);
+
+    // Within SUGGEST_EARLY of the planned time it is offered.
+    db.run("UPDATE social_posts SET publish_date = ? WHERE id = 'manual'", [NOW + 5 * H]);
+    db.run("UPDATE social_integrations SET discovery_next_at = NULL WHERE id = 'ig'");
+    expect(await discover([ig('hand', NOW - 30 * MIN, POSTED)])).toMatchObject({ imported: 0, suggested: 1 });
+  });
+
+  test('a retyped caption posted hours late is suggested, and Yes links it (adopting the import)', async () => {
+    // Past the lookup's own time-only window (NEAR_AFTER), which would link it outright.
+    addPost('manual', 'MANUAL', NOW - 14 * H, { group: 'g-plan' });
     const report = await discover([ig('hand', NOW - 30 * MIN, POSTED), ig('older', NOW - 5 * D, 'Careful this SAT question is a trap #satprep #sat #math')]);
     // Not a sure match: imported on its own, and suggested for the planned row.
     expect(report).toMatchObject({ imported: 1, matched: 0, suggested: 1 });
@@ -96,9 +114,9 @@ describe('"is this your post?" suggestions', () => {
   });
 
   test('No rules the post out for good; another one may be suggested next run', async () => {
-    addPost('manual', 'MANUAL', NOW - 2 * H);
+    addPost('manual', 'MANUAL', NOW - 30 * H);
     // Both outside the lookup's own time-only window (it would link a lone post near the planned time).
-    const listing = [ig('wrong', NOW - 5 * H, POSTED), ig('right', NOW - 20 * H, 'totally different words here')];
+    const listing = [ig('wrong', NOW - 5 * H, POSTED), ig('right', NOW - 15 * H, 'totally different words here')];
     await discover(listing);
     expect(parseSuggestion(row('manual')!.suggestion).candidate?.releaseId).toBe('wrong');
 
@@ -159,7 +177,7 @@ describe('Workers AI judge', () => {
   const redo = () => db.run("UPDATE social_integrations SET discovery_next_at = NULL WHERE id = 'ig'");
 
   test('the model\'s pick outranks word overlap; without the binding words decide', async () => {
-    addPost('manual', 'MANUAL', NOW + 26 * H);
+    addPost('manual', 'MANUAL', NOW - 4 * H);
     await discover(listing());
     expect(parseSuggestion(row('manual')!.suggestion).candidate?.releaseId).toBe('decoy');
 
@@ -172,7 +190,7 @@ describe('Workers AI judge', () => {
   });
 
   test('a verdict is reused while the candidates stay the same, asked again when they change', async () => {
-    addPost('manual', 'MANUAL', NOW + 26 * H);
+    addPost('manual', 'MANUAL', NOW - 4 * H);
     const prompts = fakeAi(REAL);
     await discover(listing());
     redo();
@@ -187,7 +205,7 @@ describe('Workers AI judge', () => {
   });
 
   test('a post the user said No to is not shown to the model again, and its pick is dropped', async () => {
-    addPost('manual', 'MANUAL', NOW + 26 * H);
+    addPost('manual', 'MANUAL', NOW - 4 * H);
     const prompts = fakeAi(REAL);
     await discover(listing());
     await answerSuggestion(['o'], 'manual', false, NOW);
@@ -198,7 +216,7 @@ describe('Workers AI judge', () => {
   });
 
   test('"none" or a low-confidence answer leaves word scoring in charge; a failed call is retried next run', async () => {
-    addPost('manual', 'MANUAL', NOW + 26 * H);
+    addPost('manual', 'MANUAL', NOW - 4 * H);
     fakeAi(null);
     await discover(listing());
     expect(parseSuggestion(row('manual')!.suggestion)).toMatchObject({ candidate: { releaseId: 'decoy' }, ai: { pick: null } });
@@ -256,8 +274,8 @@ describe('pickSuggestions', () => {
   });
 
   test('a caption with nothing in common is still suggested when the same group went out elsewhere at that moment', () => {
-    const row = pending('ig-row', NOW + 2 * D, 'planned words', 'g');
-    const recent = [ig('cross', NOW, 'completely new caption'), ig('other', NOW - 2 * D, 'another post')];
+    const row = pending('ig-row', NOW - 3 * H, 'planned words', 'g');
+    const recent = [ig('cross', NOW, 'completely new caption'), ig('other', NOW - 4 * H, 'another post')];
     expect(pickSuggestions({ pending: [row], recent, ids: none, siblings: new Map() }).get('ig-row')).toBeNull();
     expect(pickSuggestions({ pending: [row], recent, ids: none, siblings: new Map([['g', [NOW + 4 * MIN]]]) }).get('ig-row')?.id).toBe('cross');
   });
