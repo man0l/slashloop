@@ -5,6 +5,7 @@
 //   PATCH  /api/social/posts?id=<group>  → reschedule a group (409 while PROCESSING;
 //          400 time_in_past before now + 4 min, src/social/publish-window.ts);
 //          body {thumbnail, postId?} sets the cover, also on published YouTube posts
+//          body {state:'DRAFT'} takes a queued group back to draft (keeps its time);
 //          body {state:'MANUAL', postId?, releaseUrl?, releaseUrls?} marks it posted manually;
 //          each link lands only on the post of its own platform
 //          body {trialReel: boolean, trialGraduation?, postId?} turns Instagram Trial
@@ -99,8 +100,9 @@ export async function PATCH(request: Request): Promise<Response> {
 
   let body: {
     publishDate?: number;
-    /** 'QUEUE' schedules a DRAFT group; 'MANUAL' marks it posted manually
-     *  (the engine skips it); absent = plain reschedule. */
+    /** 'QUEUE' schedules a DRAFT group; 'DRAFT' takes a queued group back
+     *  to draft; 'MANUAL' marks it posted manually (the engine skips it);
+     *  absent = plain reschedule. */
     state?: string;
     /** With state 'MANUAL': where the user posted it. Each link is routed to
      *  the post on its own platform (src/social/links.ts). */
@@ -198,6 +200,13 @@ export async function PATCH(request: Request): Promise<Response> {
       socialStore.updateGroupContent(ownerId, id, hasContent ? body.content!.trim() : '', media),
     );
     return processingGuard({ processing }, { updated: count });
+  }
+
+  // Back to draft (QUEUE/ERROR → DRAFT): the engine stops considering it.
+  if (body.state === 'DRAFT') {
+    const { processing, count, mismatched } = await applyToVisible('drafted', (ownerId) => socialStore.unscheduleGroup(ownerId, id));
+    if (processing === 0 && count === 0 && !mismatched) return json(404, { error: 'not_found' }, request);
+    return processingGuard({ processing, mismatched }, { drafted: count });
   }
 
   // Schedule a draft (DRAFT → QUEUE — or SCRUB when the media still carries
