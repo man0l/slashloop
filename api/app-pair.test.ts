@@ -175,4 +175,13 @@ describe('/app/pair page', () => {
     // The page only ever hands the code to the link the server minted.
     expect(html).toContain('location.href = data.link');
   });
+
+  test('offers the App Store install (badge + QR) on the QR page, not during in-app sign-in', async () => {
+    const { appPairPage, APP_STORE_URL } = await import('../remote/pages.js');
+    const html = appPairPage();
+    expect(APP_STORE_URL).toBe('https://apps.apple.com/app/id6848631972');
+    expect(html).toContain(`href="${APP_STORE_URL}"`);
+    expect(html).toContain(`QRCode.toCanvas(document.getElementById('storeQr'), "${APP_STORE_URL}"`);
+    expect(html).toContain("document.getElementById('getApp').style.display = 'none'");
+  });
 });
