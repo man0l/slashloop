@@ -18,6 +18,7 @@ import { d1BindParam, setActiveClient, type AppPrismaClient, type RawExecutor } 
 import { recordD1Usage, recordBatchUsage } from '../lib/d1-usage.js';
 import { setR2Bindings } from '../lib/storage-bindings.js';
 import { setSiteBinding } from '../lib/site-fetch.js';
+import { setAiBinding, type AiBinding } from '../social/ai-match.js';
 import { timedD1 } from './serialize-d1.js';
 import { setShardDirectory } from './kv.js';
 import { keepAlive } from './wait-until.js';
@@ -30,6 +31,8 @@ export interface Env {
   R2_MEDIA: R2Bucket;
   /** Shard directory: maps ownerId → shard id. Unused while SHARD_COUNT=1. */
   SHARD_DIRECTORY: KVNamespace;
+  /** Workers AI ("ai" in wrangler.jsonc) — src/social/ai-match.ts. */
+  AI?: AiBinding;
   /** All vars/secrets also arrive as strings here (see copyEnvToProcessEnv). */
   [key: string]: unknown;
 }
@@ -134,6 +137,7 @@ async function initStore(env: Env): Promise<void> {
     setR2Bindings({ thumbs: env.R2_THUMBS, media: env.R2_MEDIA });
     setShardDirectory(env.SHARD_DIRECTORY);
     setSiteBinding(env.SITE as { fetch: typeof fetch } | undefined);
+    setAiBinding(env.AI);
     globalForCfStore.__slashloopCfStoreReady = true;
   } catch (err) {
     initPromise = undefined;

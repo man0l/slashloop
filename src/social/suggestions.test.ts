@@ -12,6 +12,7 @@ import { socialMetricsTick } from './metrics.js';
 import { groupRows } from './posting.js';
 import { InstagramProvider } from './providers/instagram.js';
 import { answerSuggestion, parseSuggestion, pickSuggestions } from './suggestions.js';
+import { AI_MATCH_MODEL, aiMatchPrompt, parseAiMatch, setAiBinding } from './ai-match.js';
 import type { RecentPost, SocialPostRow } from './types.js';
 
 const NOW = 1_800_000_000;
@@ -64,7 +65,10 @@ beforeEach(() => {
   setActiveClient({} as never, async (statements) => statements.map((st) => db.query(st.sql).all(...((st.params ?? []) as never[])) as unknown[]));
   addIntegration('ig');
 });
-afterEach(() => db.close());
+afterEach(() => {
+  db.close();
+  setAiBinding(undefined);
+});
 
 describe('"is this your post?" suggestions', () => {
   test('a retyped caption posted a day early is suggested, and Yes links it (adopting the import)', async () => {
@@ -127,6 +131,112 @@ describe('"is this your post?" suggestions', () => {
     await discover([ig('p1', NOW - H, POSTED)]);
     expect(row('linked')!.suggestion).toBeNull();
     expect(row('far')!.suggestion).toBeNull();
+  });
+});
+
+// A Workers AI stand-in: names the candidate whose line contains `pick`.
+function fakeAi(pick: string | null, opts: { fail?: boolean; confidence?: string } = {}) {
+  const prompts: string[] = [];
+  setAiBinding({
+    run: async (model, inputs) => {
+      expect(model).toBe(AI_MATCH_MODEL);
+      const prompt = (inputs.messages as Array<{ content: string }>)[1]!.content;
+      prompts.push(prompt);
+      if (opts.fail) throw new Error('3040: capacity');
+      const lines = prompt.split('\n').filter((l) => /^\d+\. /.test(l));
+      const i = pick ? lines.findIndex((l) => l.includes(pick)) : -1;
+      return { response: { match: i >= 0 ? i + 1 : null, confidence: opts.confidence ?? 'high' } };
+    },
+  });
+  return prompts;
+}
+
+describe('Workers AI judge', () => {
+  // Shares more words with the planned caption than the real post does.
+  const DECOY = 'Careful: this SAT question is a trap #sat #satmath';
+  const REAL = 'The answer is 13, not −13. Hardest one from last weekend';
+  const listing = () => [ig('decoy', NOW - 30 * MIN, DECOY), ig('real', NOW - 3 * H, REAL)];
+  const redo = () => db.run("UPDATE social_integrations SET discovery_next_at = NULL WHERE id = 'ig'");
+
+  test('the model\'s pick outranks word overlap; without the binding words decide', async () => {
+    addPost('manual', 'MANUAL', NOW + 26 * H);
+    await discover(listing());
+    expect(parseSuggestion(row('manual')!.suggestion).candidate?.releaseId).toBe('decoy');
+
+    const prompts = fakeAi(REAL);
+    redo();
+    await discover(listing());
+    expect(parseSuggestion(row('manual')!.suggestion)).toMatchObject({ candidate: { releaseId: 'real' }, ai: { pick: 'real' } });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain(`Caption: ${PLANNED}`);
+  });
+
+  test('a verdict is reused while the candidates stay the same, asked again when they change', async () => {
+    addPost('manual', 'MANUAL', NOW + 26 * H);
+    const prompts = fakeAi(REAL);
+    await discover(listing());
+    redo();
+    await discover(listing());
+    expect(prompts).toHaveLength(1);
+    expect(parseSuggestion(row('manual')!.suggestion).candidate?.releaseId).toBe('real');
+
+    redo();
+    await discover([...listing(), ig('newer', NOW - 15 * MIN, 'desmos trick')]);
+    expect(prompts).toHaveLength(2);
+    expect(parseSuggestion(row('manual')!.suggestion).candidate?.releaseId).toBe('real');
+  });
+
+  test('a post the user said No to is not shown to the model again, and its pick is dropped', async () => {
+    addPost('manual', 'MANUAL', NOW + 26 * H);
+    const prompts = fakeAi(REAL);
+    await discover(listing());
+    await answerSuggestion(['o'], 'manual', false, NOW);
+    redo();
+    await discover(listing());
+    expect(prompts[1]).not.toContain(REAL);
+    expect(parseSuggestion(row('manual')!.suggestion)).toMatchObject({ candidate: { releaseId: 'decoy' }, rejected: ['real'] });
+  });
+
+  test('"none" or a low-confidence answer leaves word scoring in charge; a failed call is retried next run', async () => {
+    addPost('manual', 'MANUAL', NOW + 26 * H);
+    fakeAi(null);
+    await discover(listing());
+    expect(parseSuggestion(row('manual')!.suggestion)).toMatchObject({ candidate: { releaseId: 'decoy' }, ai: { pick: null } });
+
+    db.run("UPDATE social_posts SET suggestion = NULL WHERE id = 'manual'");
+    fakeAi(REAL, { confidence: 'low' });
+    redo();
+    await discover(listing());
+    expect(parseSuggestion(row('manual')!.suggestion).candidate?.releaseId).toBe('decoy');
+
+    db.run("UPDATE social_posts SET suggestion = NULL WHERE id = 'manual'");
+    const failed = fakeAi(REAL, { fail: true });
+    redo();
+    await discover(listing());
+    expect(failed).toHaveLength(1);
+    expect(parseSuggestion(row('manual')!.suggestion)).toEqual({ candidate: expect.objectContaining({ releaseId: 'decoy' }), rejected: [] });
+    const retried = fakeAi(REAL);
+    redo();
+    await discover(listing());
+    expect(retried).toHaveLength(1);
+    expect(parseSuggestion(row('manual')!.suggestion).candidate?.releaseId).toBe('real');
+  });
+
+  test('prompt carries the planned time and each candidate\'s offset; the answer is read defensively', () => {
+    const prompt = aiMatchPrompt({ provider: 'instagram', publish_date: NOW, content: 'planned  words' }, [
+      ig('a', NOW - 26 * H, 'first'),
+      { ...ig('b', NOW, 'desc'), title: 'yt title' },
+    ]);
+    expect(prompt).toContain('Caption: planned words');
+    expect(prompt).toContain('1. Published ');
+    expect(prompt).toContain('(26h before planned): first');
+    expect(prompt).toContain('(at the planned hour): yt title — desc');
+    expect(parseAiMatch({ response: { match: 2, confidence: 'medium' } }, 2)).toBe(1);
+    expect(parseAiMatch({ response: '```json\n{"match": 1, "confidence": "high"}\n```' }, 2)).toBe(0);
+    expect(parseAiMatch({ response: { match: 3, confidence: 'high' } }, 2)).toBeNull();
+    expect(parseAiMatch({ response: { match: 1, confidence: 'low' } }, 2)).toBeNull();
+    expect(parseAiMatch({ response: 'not json' }, 2)).toBeNull();
+    expect(parseAiMatch(null, 2)).toBeNull();
   });
 });
 
