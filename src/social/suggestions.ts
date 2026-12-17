@@ -6,8 +6,8 @@
 // likely post on the row as a suggestion; the calendar asks the user and one
 // tap links it (answerSuggestion) — or rules that post out for this row.
 //
-// Scoring, per (pending MANUAL row, free post of the account published within
-// SUGGEST_WINDOW of the planned time):
+// Scoring, per (pending MANUAL row, free post of the account published from
+// SUGGEST_EARLY before to SUGGEST_WINDOW after the planned time):
 //   words  — Dice overlap of the caption's (or YouTube title's) words
 //   time   — closeness to the planned time
 //   sibling— another platform's post of the same group (published, or its own
@@ -30,9 +30,16 @@ import type { RecentPost, SocialPostRow } from './types.js';
 const HOUR = 3600;
 const DAY = 24 * HOUR;
 
-/** Posts published this far either side of the planned time are candidates. */
+/** Posts published up to this long after the planned time are candidates. */
 export const SUGGEST_WINDOW = 4 * DAY;
-/** MANUAL rows planned up to this far ahead get suggestions (posted early). */
+/** …and up to this long before it. A "Post manually" row is a plan: a post
+ *  that went out a day ahead of it is another post, which discovery already
+ *  imported on its own (production, 17 Dec: the 18 Dec row was offered the
+ *  17 Dec reel). An early post with the planned caption is still linked by
+ *  the lookup's caption match (MATCH_BEFORE); any other by its link. */
+export const SUGGEST_EARLY = 6 * HOUR;
+/** Rows planned up to this far ahead are read, so a candidate filed under an
+ *  older rule is cleared once it no longer qualifies. */
 export const SUGGEST_AHEAD = 7 * DAY;
 const SIBLING_GAP = HOUR;
 export const MIN_SCORE = 0.3;
@@ -120,7 +127,9 @@ export function scorePairs({ pending, recent, ids, siblings }: PickInput): Score
   for (const row of pending) {
     const rejected = new Set(parseSuggestion(row.suggestion).rejected);
     const want = words(row.content ?? '');
-    const pool = free.filter((p) => !rejected.has(p.id) && Math.abs(p.publishedAt - row.publish_date) <= SUGGEST_WINDOW);
+    const pool = free.filter(
+      (p) => !rejected.has(p.id) && p.publishedAt >= row.publish_date - SUGGEST_EARLY && p.publishedAt <= row.publish_date + SUGGEST_WINDOW,
+    );
     const nearDay = pool.filter((p) => Math.abs(p.publishedAt - row.publish_date) <= DAY);
     const sibling = siblings.get(row.group_id) ?? [];
     for (const post of pool) {
