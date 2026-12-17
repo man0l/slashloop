@@ -37,8 +37,9 @@ import * as mediaRoutes from './media-routes.js';
 import * as toolsCreators from './tools-creators.js';
 import * as toolsLookup from './tools-lookup.js';
 import * as oauthAuthorize from './oauth-authorize.js';
+import * as appPair from '../../api/app-pair.js';
 import type { Env } from './env.js';
-import { loginPage, consentPage } from '../../remote/pages.js';
+import { loginPage, consentPage, appPairPage } from '../../remote/pages.js';
 import { AUTHORIZATION_SERVER } from '../../remote/mcp-server.js';
 import { corsHeaders } from '../lib/cors.js';
 import { healthBody } from './health.js';
@@ -53,7 +54,7 @@ interface Route {
   /** Static query params injected before dispatch (vercel.json dest params). */
   inject?: Record<string, string>;
   /** Non-module handlers (the pages set, re-implemented below). */
-  page?: 'well-known' | 'mcpi-verify' | 'allagents-proof' | 'login' | 'consent' | 'health' | '404';
+  page?: 'well-known' | 'mcpi-verify' | 'allagents-proof' | 'login' | 'consent' | 'app-pair' | 'health' | '404';
 }
 
 /** PUBLIC_URL wins, else the request origin — same rule as api/mcp.ts. */
@@ -89,6 +90,8 @@ function servePage(page: NonNullable<Route['page']>, url: URL): Response {
       return htmlResponse(loginPage());
     case 'consent':
       return htmlResponse(consentPage());
+    case 'app-pair':
+      return htmlResponse(appPairPage());
     case '404':
       return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     case 'health':
@@ -109,6 +112,9 @@ const ROUTES: Route[] = [
   { re: /^\/authorize$/, page: 'login' },
   { re: /^\/oauth\/consent$/, page: 'consent' },
   { re: /^\/login$/, page: 'login' },
+  // iOS app sign-in handoff (SLA-1953): QR on a computer, or the in-app
+  // Google/GitHub round-trip back to slashloop://pair.
+  { re: /^\/app\/pair$/, page: 'app-pair' },
   { re: /^\/health$/, page: 'health' },
   { re: /^\/gallery$/, mod: gallery },
   { re: /^\/api\/gallery-data$/, mod: gallery, inject: { mode: 'data' } },
@@ -161,6 +167,10 @@ const ROUTES: Route[] = [
   // OAuth authorize completion (SLA-118): mints the provider grant after the
   // Supabase login round-trip and returns the client's redirect_uri target.
   { re: /^\/api\/oauth\/authorize\/complete$/, mod: oauthAuthorize },
+  // iOS app (api/app-pair.ts): Supabase config + the sign-in pairing code.
+  { re: /^\/api\/app\/config$/, mod: appPair },
+  { re: /^\/api\/app\/pair$/, mod: appPair, inject: { action: 'mint' } },
+  { re: /^\/api\/app\/pair\/redeem$/, mod: appPair, inject: { action: 'redeem' } },
   // Public tools lookup gate (src/cf/tools-lookup.ts): anonymous, Turnstile + limits inside.
   { re: /^\/api\/tools\/lookup$/, mod: toolsLookup },
   { re: /^\/api\/tools\/lookup\/[^/]+$/, mod: toolsLookup },

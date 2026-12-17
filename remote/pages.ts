@@ -283,3 +283,110 @@ export function consentPage(): string {
     </script>
   `);
 }
+
+/**
+ * /app/pair — sign the Slashloop iOS app in (SLA-1953, api/app-pair.ts).
+ *
+ *   default      shows a QR (slashloop://pair?code=…) to scan with the app;
+ *                the code lives 2 minutes, so the page re-mints it.
+ *   ?mode=app    the in-app web sign-in (Google/GitHub/email): mints a code
+ *                bound to the app's PKCE ?challenge= and hands it back by
+ *                redirecting to slashloop://pair, which the app's
+ *                ASWebAuthenticationSession catches.
+ *
+ * Signed out, both bounce through /login (whose Supabase redirect URL is
+ * already allow-listed) and come back here.
+ */
+export function appPairPage(): string {
+  return SHELL('Sign in to the app', `
+    <div class="logo">slashloop<span class="dot">/</span></div>
+    <h1 id="title">Sign in to the iPhone app</h1>
+    <p id="lead">Open the Slashloop app on your iPhone, tap <b>Scan QR code</b>, and point it at this code.</p>
+    <div id="qr" style="display:grid;place-items:center;min-height:240px"></div>
+    <p class="mono" id="meta"></p>
+    <p class="err" id="err"></p>
+    <script type="importmap">
+    {
+      "imports": {
+        "@supabase/supabase-js": "https://esm.sh/@supabase/supabase-js@2.110.7",
+        "qrcode": "https://esm.sh/qrcode@1.5.4"
+      }
+    }
+    </script>
+    <script type="module">
+      import { createClient } from '@supabase/supabase-js';
+      import QRCode from 'qrcode';
+
+      const supabase = createClient(${JSON.stringify(SU)}, ${JSON.stringify(ANON)});
+      const params = new URLSearchParams(location.search);
+      const appMode = params.get('mode') === 'app';
+      const challenge = params.get('challenge') || '';
+      const errEl = document.getElementById('err');
+      const metaEl = document.getElementById('meta');
+      const qrEl = document.getElementById('qr');
+
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) {
+        const back = '/login?redirect=' + encodeURIComponent(location.pathname + location.search);
+        // The app's "Continue with Google" skips the provider picker; the
+        // OAuth return lands on /login (already allow-listed), which then
+        // bounces back here signed in.
+        const provider = params.get('provider');
+        if (provider === 'google' || provider === 'github') {
+          const { error } = await supabase.auth.signInWithOAuth({ provider, options: { redirectTo: location.origin + back } });
+          if (error) location.replace(back);
+        } else {
+          location.replace(back);
+        }
+      } else if (appMode) {
+        document.getElementById('title').textContent = 'Opening the app…';
+        document.getElementById('lead').textContent = 'Signed in as ' + (session.user.email || 'you') + '. Handing you back to Slashloop.';
+        qrEl.style.display = 'none';
+        if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) {
+          errEl.textContent = 'Start the sign-in from the Slashloop app.';
+        } else {
+          const data = await mint({ challenge });
+          if (data) location.href = data.link;
+        }
+      } else {
+        await showQr();
+      }
+
+      async function mint(body) {
+        const { data: { session } } = await supabase.auth.getSession();
+        try {
+          const res = await fetch('/api/app/pair', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (session && session.access_token) },
+            body: JSON.stringify(body),
+          });
+          const data = await res.json().catch(function () { return {}; });
+          if (res.ok && data && data.code) return data;
+          errEl.textContent = (data && (data.message || data.error)) || 'Could not create a sign-in code.';
+        } catch (e) {
+          errEl.textContent = 'Could not create a sign-in code. Check your connection and reload.';
+        }
+        return null;
+      }
+
+      async function showQr() {
+        const data = await mint({});
+        if (!data) return;
+        errEl.textContent = '';
+        qrEl.innerHTML = '';
+        const canvas = document.createElement('canvas');
+        qrEl.appendChild(canvas);
+        await QRCode.toCanvas(canvas, data.link, { width: 240, margin: 1, errorCorrectionLevel: 'M' });
+        const email = session.user.email || '';
+        const tick = () => {
+          const left = data.expiresAt - Math.floor(Date.now() / 1000);
+          metaEl.textContent = (email ? email + ' · ' : '') + 'new code in ' + Math.max(0, left - 15) + 's';
+        };
+        tick();
+        const timer = setInterval(tick, 1000);
+        // Re-mint before the 2-minute expiry so the code on screen always works.
+        setTimeout(() => { clearInterval(timer); showQr(); }, Math.max(5, data.expiresAt - Math.floor(Date.now() / 1000) - 15) * 1000);
+      }
+    </script>
+  `);
+}
