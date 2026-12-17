@@ -120,3 +120,99 @@ describe('back to draft (SLA-1953, the iPhone app swipe)', () => {
     expect((await PATCH(req('PATCH', { state: 'DRAFT' }, 'no-such-group'))).status).toBe(404);
   });
 });
+
+describe('manual → auto and the accounts of a post (SLA-1956)', () => {
+  type Row = { id: string; integration_id: string; state: string; publish_date: number; content: string; suggestion: string | null };
+  const rowsOf = (groupId: string) => db.query('SELECT * FROM social_posts WHERE group_id = ? ORDER BY integration_id').all(groupId) as Row[];
+  const addAccount = (id: string, refreshNeeded = 0) =>
+    db.run(
+      `INSERT INTO social_integrations (id, owner_id, provider, internal_id, profile, name, token, refresh_token, refresh_needed, disabled, error, created_at, updated_at)
+       VALUES (?, 'alice', 'tiktok', ?, 'h2', 'n2', 'T', 'R', ?, 0, NULL, 0, 0)`,
+      [id, id, refreshNeeded],
+    );
+  async function create(body: Record<string, unknown>): Promise<string> {
+    const res = await POST(req('POST', { integrationIds: ['tt-a'], content: 'hi', media: [IMG], ...body }));
+    expect(res.status).toBe(201);
+    return ((await res.json()) as { groupId: string }).groupId;
+  }
+
+  test('a manual post goes back to the auto-poster at the new time, its suggestion dropped', async () => {
+    const groupId = await create({ manual: true, publishDate: nowS() - 3600 });
+    db.run("UPDATE social_posts SET suggestion = '{\"candidate\":null}' WHERE group_id = ?", [groupId]);
+    const at = nowS() + 86_400;
+    const res = await PATCH(req('PATCH', { state: 'QUEUE', publishDate: at }, groupId));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ scheduled: 1, publishDate: at, skipped: [] });
+    expect(rowsOf(groupId).map((r) => [r.state, r.publish_date, r.suggestion])).toEqual([['QUEUE', at, null]]);
+  });
+
+  test('going auto is held to the publish window; a posted (linked) manual post stays manual', async () => {
+    const groupId = await create({ manual: true, publishDate: nowS() - 3600 });
+    expect((await PATCH(req('PATCH', { state: 'QUEUE', publishDate: nowS() + 60 }, groupId))).status).toBe(400);
+    expect(rowsOf(groupId)[0]!.state).toBe('MANUAL');
+
+    db.run("UPDATE social_posts SET release_url = 'https://www.tiktok.com/@h/video/1' WHERE group_id = ?", [groupId]);
+    const res = await PATCH(req('PATCH', { state: 'QUEUE', publishDate: nowS() + 86_400 }, groupId));
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { scheduled: number }).scheduled).toBe(0);
+    expect(rowsOf(groupId)[0]!.state).toBe('MANUAL');
+  });
+
+  test('an account that needs a reconnect cannot go auto: 422 and the post stays manual', async () => {
+    addAccount('tt-stale', 1);
+    const groupId = await create({ integrationIds: ['tt-stale'], manual: true, publishDate: nowS() + 3600 });
+    const res = await PATCH(req('PATCH', { state: 'QUEUE', publishDate: nowS() + 86_400 }, groupId));
+    expect(res.status).toBe(422);
+    expect(((await res.json()) as { error: string }).error).toBe('invalid_for_provider');
+    expect(rowsOf(groupId)[0]!.state).toBe('MANUAL');
+  });
+
+  test('ticking another account adds a row in the group mode; unticking removes one', async () => {
+    addAccount('tt-b');
+    const at = nowS() + 86_400;
+    for (const [body, state] of [
+      [{ publishDate: at }, 'QUEUE'],
+      [{ publishDate: at, manual: true }, 'MANUAL'],
+      [{ draft: true }, 'DRAFT'],
+    ] as const) {
+      const groupId = await create(body);
+      const res = await PATCH(req('PATCH', { integrationIds: ['tt-a', 'tt-b'] }, groupId));
+      expect(res.status).toBe(200);
+      const payload = (await res.json()) as { added: Array<{ integrationId: string }>; removed: number };
+      expect(payload.added.map((a) => a.integrationId)).toEqual(['tt-b']);
+      expect(rowsOf(groupId).map((r) => [r.integration_id, r.state, r.content])).toEqual([
+        ['tt-a', state, 'hi'],
+        ['tt-b', state, 'hi'],
+      ]);
+
+      const swap = await PATCH(req('PATCH', { integrationIds: ['tt-b'] }, groupId));
+      expect(((await swap.json()) as { removed: number }).removed).toBe(1);
+      expect(rowsOf(groupId).map((r) => r.integration_id)).toEqual(['tt-b']);
+    }
+  });
+
+  test('a posted account cannot be unticked, nor every account, nor added while publishing', async () => {
+    addAccount('tt-b');
+    const groupId = await create({ publishDate: nowS() + 86_400 });
+    expect((await PATCH(req('PATCH', { integrationIds: [] }, groupId))).status).toBe(400);
+
+    db.run("UPDATE social_posts SET state = 'PROCESSING' WHERE group_id = ?", [groupId]);
+    expect((await PATCH(req('PATCH', { integrationIds: ['tt-a', 'tt-b'] }, groupId))).status).toBe(409);
+
+    db.run("UPDATE social_posts SET state = 'PUBLISHED' WHERE group_id = ?", [groupId]);
+    const res = await PATCH(req('PATCH', { integrationIds: ['tt-b'] }, groupId));
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toBe('posted');
+    expect(rowsOf(groupId).map((r) => r.integration_id)).toEqual(['tt-a']);
+  });
+
+  test('an account added to a queued post due too soon is refused (it would publish at once)', async () => {
+    addAccount('tt-b');
+    const groupId = await create({ publishDate: nowS() + 86_400 });
+    db.run('UPDATE social_posts SET publish_date = ? WHERE group_id = ?', [nowS() + 30, groupId]);
+    const res = await PATCH(req('PATCH', { integrationIds: ['tt-a', 'tt-b'] }, groupId));
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe('time_in_past');
+    expect(rowsOf(groupId)).toHaveLength(1);
+  });
+});

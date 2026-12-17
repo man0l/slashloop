@@ -488,6 +488,12 @@ async function readGroupDates(ownerId: string, groupId: string): Promise<Array<{
   ).map((r) => ({ state: r.state, publish_date: Number(r.publish_date) }));
 }
 
+async function rawGroupRows(ownerId: string, groupId: string): Promise<Array<{ id: string; state: string; publish_date: number }>> {
+  return rows<{ id: string; state: string; publish_date: number }>(
+    await rawBatch([{ sql: 'SELECT id, state, publish_date FROM social_posts WHERE group_id = ?1 AND owner_id = ?2', params: [groupId, ownerId] }]),
+  ).map((r) => ({ id: r.id, state: r.state, publish_date: Number(r.publish_date) }));
+}
+
 function uniqueDates(list: Array<{ publish_date: number }>): number[] {
   return [...new Set(list.map((r) => r.publish_date))].sort((a, b) => a - b);
 }
@@ -643,6 +649,80 @@ export async function markGroupManual(
   ]);
   const processing = Number((results[0]?.[0] as { n?: number } | undefined)?.n ?? 0);
   return { marked: processing > 0 ? 0 : (results[1] ?? []).length, processing };
+}
+
+/** A MANUAL row the user has not posted yet (no link, no platform id): it
+ *  may still go back to the auto-poster or be dropped from its group. */
+const UNPOSTED_MANUAL = "(state = 'MANUAL' AND release_id IS NULL AND (release_url IS NULL OR release_url = ''))";
+
+/** Manual → auto (SLA-1956): the listed MANUAL rows the user has not posted
+ *  yet become QUEUE (or SCRUB, marking their media) at `publishDate`, so the
+ *  engine publishes them. Their manual-lookup state and any "is this your
+ *  post?" suggestion are dropped. Same PROCESSING guard as reschedule;
+ *  `mismatched` counts listed rows that are still MANUAL after the write. */
+export async function automateGroup(
+  ownerId: string,
+  groupId: string,
+  ids: string[],
+  publishDate: number,
+  targetState: 'QUEUE' | 'SCRUB' = 'QUEUE',
+): Promise<GroupWriteResult & { automated: number }> {
+  if (!ids.length) return { automated: 0, processing: 0, mismatched: 0, publishDates: [] };
+  const list = ids.map((_, i) => `?${i + 5}`).join(', ');
+  const scope = `group_id = ?1 AND owner_id = ?2 AND id IN (${list}) AND ${UNPOSTED_MANUAL}
+              AND NOT EXISTS (SELECT 1 FROM social_posts p WHERE p.group_id = ?1 AND p.owner_id = ?2 AND p.state = 'PROCESSING')`;
+  const params = [groupId, ownerId, publishDate, nowSeconds(), ...ids];
+  const results = await rawBatch([
+    {
+      sql: "SELECT COUNT(*) AS n FROM social_posts WHERE group_id = ?1 AND owner_id = ?2 AND state = 'PROCESSING'",
+      params: [groupId, ownerId],
+    },
+    ...(targetState === 'SCRUB'
+      ? [
+          {
+            sql: `UPDATE social_posts
+                  SET media = (SELECT json_group_array(json_set(j.value, '$.scrub', json('true'))) FROM json_each(media) j)
+                  WHERE ${scope}`,
+            params,
+          },
+        ]
+      : []),
+    {
+      sql: `UPDATE social_posts
+            SET state = '${targetState}', publish_date = ?3, updated_at = ?4, error = NULL, pending_data = NULL,
+                suggestion = NULL, metrics_next_at = NULL, metrics_error = NULL
+            WHERE ${scope}`,
+      params,
+    },
+  ]);
+  const processing = Number((results[0]?.[0] as { n?: number } | undefined)?.n ?? 0);
+  if (processing > 0) return { automated: 0, processing, mismatched: 0, publishDates: [] };
+  const wanted = new Set(ids);
+  const stored = (await rawGroupRows(ownerId, groupId)).filter((r) => wanted.has(r.id));
+  const automated = stored.filter((r) => r.state === targetState && r.publish_date === publishDate);
+  return { automated: automated.length, processing, mismatched: stored.filter((r) => r.state === 'MANUAL').length, publishDates: uniqueDates(automated) };
+}
+
+/** Take accounts off a group (SLA-1956): deletes the listed rows that have not
+ *  gone out — QUEUE/ERROR/DRAFT/SCRUB, or MANUAL with no link yet. Published
+ *  and linked rows stay (callers refuse those upfront). Nothing is touched
+ *  while a row of the group is PROCESSING. */
+export async function removeGroupPosts(ownerId: string, groupId: string, ids: string[]): Promise<{ removed: number; processing: number }> {
+  if (!ids.length) return { removed: 0, processing: 0 };
+  const list = ids.map((_, i) => `?${i + 3}`).join(', ');
+  const scope = `group_id = ?1 AND owner_id = ?2 AND id IN (${list})
+              AND (state IN ('QUEUE', 'ERROR', 'DRAFT', 'SCRUB') OR ${UNPOSTED_MANUAL})
+              AND NOT EXISTS (SELECT 1 FROM social_posts p WHERE p.group_id = ?1 AND p.owner_id = ?2 AND p.state = 'PROCESSING')`;
+  const results = await rawBatch([
+    {
+      sql: "SELECT COUNT(*) AS n FROM social_posts WHERE group_id = ?1 AND owner_id = ?2 AND state = 'PROCESSING'",
+      params: [groupId, ownerId],
+    },
+    { sql: `SELECT id FROM social_posts WHERE ${scope}`, params: [groupId, ownerId, ...ids] },
+    { sql: `DELETE FROM social_posts WHERE ${scope}`, params: [groupId, ownerId, ...ids] },
+  ]);
+  const processing = Number((results[0]?.[0] as { n?: number } | undefined)?.n ?? 0);
+  return { removed: processing > 0 ? 0 : (results[1] ?? []).length, processing };
 }
 
 // ── manual lookup ───────────────────────────────────────────────────────────
