@@ -88,3 +88,35 @@ describe('publish window (SLA-1832)', () => {
     expect(res.status).toBe(201);
   });
 });
+
+describe('back to draft (SLA-1953, the iPhone app swipe)', () => {
+  const stateOf = (groupId: string) => (db.query('SELECT state FROM social_posts WHERE group_id = ?').get(groupId) as { state: string }).state;
+
+  test('a scheduled group goes back to draft, keeps its time, and schedules again', async () => {
+    const at = nowS() + 86_400;
+    const groupId = await queued(at);
+    const res = await PATCH(req('PATCH', { state: 'DRAFT' }, groupId));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ drafted: 1 });
+    expect(stateOf(groupId)).toBe('DRAFT');
+    expect(dateOf(groupId)).toBe(at);
+
+    expect((await PATCH(req('PATCH', { state: 'QUEUE', publishDate: at }, groupId))).status).toBe(200);
+    expect(stateOf(groupId)).toBe('QUEUE');
+  });
+
+  test('a group that is publishing right now is left alone', async () => {
+    const groupId = await queued();
+    db.run("UPDATE social_posts SET state = 'PROCESSING' WHERE group_id = ?", [groupId]);
+    expect((await PATCH(req('PATCH', { state: 'DRAFT' }, groupId))).status).toBe(409);
+    expect(stateOf(groupId)).toBe('PROCESSING');
+  });
+
+  test('published posts and unknown groups are not drafted', async () => {
+    const groupId = await queued();
+    db.run("UPDATE social_posts SET state = 'PUBLISHED' WHERE group_id = ?", [groupId]);
+    expect((await PATCH(req('PATCH', { state: 'DRAFT' }, groupId))).status).toBe(404);
+    expect(stateOf(groupId)).toBe('PUBLISHED');
+    expect((await PATCH(req('PATCH', { state: 'DRAFT' }, 'no-such-group'))).status).toBe(404);
+  });
+});

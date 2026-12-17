@@ -533,6 +533,31 @@ export async function updateGroupContent(
   return { updated, processing };
 }
 
+/** Back to draft: QUEUE/ERROR → DRAFT, keeping the publish date, so the
+ *  engine stops considering the group (the iPhone app's swipe, SLA-1953).
+ *  A group with a PROCESSING row is left untouched (409 upstream).
+ *  `mismatched` counts rows still QUEUE/ERROR after the write. */
+export async function unscheduleGroup(ownerId: string, groupId: string): Promise<GroupWriteResult & { drafted: number }> {
+  const results = await rawBatch([
+    {
+      sql: "SELECT COUNT(*) AS n FROM social_posts WHERE group_id = ?1 AND owner_id = ?2 AND state = 'PROCESSING'",
+      params: [groupId, ownerId],
+    },
+    {
+      sql: `UPDATE social_posts SET state = 'DRAFT', updated_at = ?3
+            WHERE group_id = ?1 AND owner_id = ?2 AND state IN ('QUEUE', 'ERROR')
+              AND NOT EXISTS (SELECT 1 FROM social_posts p WHERE p.group_id = ?1 AND p.owner_id = ?2 AND p.state = 'PROCESSING')`,
+      params: [groupId, ownerId, nowSeconds()],
+    },
+  ]);
+  const processing = Number((results[0]?.[0] as { n?: number } | undefined)?.n ?? 0);
+  if (processing > 0) return { drafted: 0, processing, mismatched: 0, publishDates: [] };
+  const stored = await readGroupDates(ownerId, groupId);
+  const drafts = stored.filter((r) => r.state === 'DRAFT');
+  const mismatched = stored.filter((r) => r.state === 'QUEUE' || r.state === 'ERROR').length;
+  return { drafted: drafts.length, processing, mismatched, publishDates: uniqueDates(drafts) };
+}
+
 /** Schedule a draft: DRAFT → QUEUE (or SCRUB when the post carries media
  *  that still needs the metadata scrub) with a publish date. */
 export async function scheduleGroup(ownerId: string, groupId: string, publishDate: number, targetState: 'QUEUE' | 'SCRUB' = 'QUEUE'): Promise<GroupWriteResult & { scheduled: number }> {
