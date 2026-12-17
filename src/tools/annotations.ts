@@ -108,6 +108,7 @@ export const TOOL_ANNOTATION_ROWS = {
   reschedule_social_post: ['Reschedule Social Post', F, F, T, T], // changes when (or whether) a post goes live on the platforms
   set_social_post_thumbnail: ['Set Social Post Thumbnail', F, F, T, T], // replaces the cover on a published YouTube video or stores it for a queued post
   mark_social_post_manual: ['Mark Social Post Manual', F, F, T, F], // DB write: the scheduler stops publishing the post
+  answer_social_post_suggestion: ['Answer Social Post Suggestion', F, F, F, F], // DB write: links (or rules out) the post found for a manual post
   set_social_post_trial_reel: ['Set Social Post Trial Reel', F, F, T, F], // DB write: how a not-yet-published Instagram Reel goes out
   delete_social_post: ['Delete Social Post', F, T, T, F], // deletes draft or scheduled groups, irreversible
 } as const satisfies Record<string, Row>;

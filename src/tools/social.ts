@@ -16,6 +16,7 @@ import { currentUserEmail, currentUserId } from '../context.js';
 import { canonicalSiteUrl } from '../lib/cors.js';
 import { managedOwnerIds, visibleOwnerIds } from '../social/visibility.js';
 import * as socialStore from '../social/store.js';
+import { answerSuggestion } from '../social/suggestions.js';
 import {
   MAX_PLAN_DAYS,
   MAX_SLOTS,
@@ -67,6 +68,7 @@ export interface SocialToolDeps {
   deleteGroup: typeof deleteVisible;
   markManual: typeof markManualVisible;
   setTrialReel: typeof setTrialReelVisible;
+  answerSuggestion: typeof answerSuggestion;
   setThumbnail: (owners: string[], target: ThumbnailTarget, thumbnailUrl: string) => ReturnType<typeof setPostThumbnail>;
   /** Owner ids whose accounts the caller may tag: themselves + teammates of workspaces they own. */
   managedOwners: (userId: string) => Promise<string[]>;
@@ -97,6 +99,7 @@ export const defaultSocialDeps: SocialToolDeps = {
   deleteGroup: deleteVisible,
   markManual: markManualVisible,
   setTrialReel: setTrialReelVisible,
+  answerSuggestion,
   // Lazy: api/social.ts owns the env → SocialConfig mapping and pulls in the HTTP auth stack.
   setThumbnail: async (owners, target, thumbnailUrl) => {
     const { socialConfigFromEnv } = await import('../../api/social.js');
@@ -832,6 +835,29 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
         return text({ error: 'not_found', message: 'Nothing to mark: unknown id, or every post is already published.', ...target }, true);
       }
       return text({ ...target, state: 'posted_manually', marked: result.count, linked: result.linked });
+    }),
+  );
+
+  // ---- answer_social_post_suggestion ----
+  server.tool(
+    'answer_social_post_suggestion',
+    'Confirm or reject the "is this your post?" suggestion on a post marked POSTED MANUALLY. When the lookup cannot match a hand-made post for sure '
+      + '(caption retyped, posted at another time), list_social_posts shows posts[].suggestion { url, publishedAt, text }: the account\'s post that most likely is it. '
+      + 'accept=true links it (the post turns published with that permalink and its views count in get_social_stats; the returned postId may differ when the post '
+      + 'had been imported on its own); accept=false rules that post out for this one (another may be suggested on the next discovery run). Free.',
+    {
+      postId: z.string().min(1).describe('posts[].id of the manual post carrying the suggestion (list_social_posts).'),
+      accept: z.boolean().describe('true = yes, that is the post; false = no, it is not.'),
+    },
+    { readOnlyHint: false },
+    ({ postId, accept }) => withCaller(async ({ userId, email }) => {
+      const owners = await d.resolveOwners(userId, email);
+      const result = await d.answerSuggestion(owners, postId, accept);
+      if (!result.ok) {
+        const message = result.error === 'taken' ? 'That post is already linked to another post on the calendar.' : 'No pending suggestion on this post.';
+        return text({ error: result.error, message, postId }, true);
+      }
+      return text({ postId: result.postId, accepted: result.accepted, releaseUrl: result.releaseUrl });
     }),
   );
 

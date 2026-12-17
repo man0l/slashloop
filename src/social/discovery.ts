@@ -7,7 +7,12 @@
 //   1. resolves the account's pending MANUAL rows first (resolveManual), so a
 //      post the user planned in Slashloop lands on its own row, not a twin;
 //   2. imports every other post no row holds as a PUBLISHED row of its own
-//      group (settings.discovered = true), first metrics sync due now.
+//      group (settings.discovered = true), first metrics sync due now;
+//   3. files an "is this your post?" suggestion on every MANUAL row still
+//      unmatched (suggestions.ts) — the user confirms it with one tap;
+//   4. moves up the metrics read of the account's posts the listing no longer
+//      shows, so a post the user deleted reads "Deleted" within the hour
+//      (metrics.ts confirms it and stamps deleted_at).
 //
 // Only posts published after the account's discovery_cursor are imported
 // (the first run backfills LOOKUP_WINDOW), so an import the user deletes is
@@ -20,8 +25,9 @@
 import { createRegistry, getProvider } from './registry.js';
 import * as store from './store.js';
 import { isSubrequestLimit } from './errors.js';
-import { withFreshToken } from './metrics.js';
+import { METRICS_WINDOW, withFreshToken } from './metrics.js';
 import { LOOKUP_WINDOW, MATCH_BEFORE, resolveManual } from './manual-lookup.js';
+import { refreshSuggestions } from './suggestions.js';
 import type { SocialConfig } from './types.js';
 
 const MINUTE = 60;
@@ -43,6 +49,8 @@ export interface DiscoveryReport {
   imported: number;
   /** MANUAL rows resolved against the listing. */
   matched: number;
+  /** MANUAL rows that now carry an "is this your post?" candidate. */
+  suggested: number;
   failed: number;
 }
 
@@ -51,7 +59,7 @@ export async function socialDiscoveryTick(cfg: SocialConfig, options: DiscoveryO
   const registry = createRegistry(cfg);
   const providers = [...registry.values()].filter((p) => typeof p.recentPosts === 'function').map((p) => p.identifier);
   const due = await store.integrationsDueForDiscovery(providers, options.limit ?? 2, now);
-  const report: DiscoveryReport = { due: due.length, imported: 0, matched: 0, failed: 0 };
+  const report: DiscoveryReport = { due: due.length, imported: 0, matched: 0, suggested: 0, failed: 0 };
 
   for (const integration of due) {
     const provider = getProvider(registry, integration.provider);
@@ -81,6 +89,13 @@ export async function socialDiscoveryTick(cfg: SocialConfig, options: DiscoveryO
         })),
         now,
       );
+      report.suggested += await refreshSuggestions(integration.id, recent, ids, now);
+      // The listing is the newest posts only: an older post missing from it
+      // may just be past the page, so only its listed range is judged.
+      if (recent.length) {
+        const oldest = Math.min(...recent.map((p) => p.publishedAt));
+        await store.recheckUnlisted(integration.id, recent.map((p) => p.id), Math.max(oldest, now - METRICS_WINDOW), until, now);
+      }
       await store.markDiscovered(integration.id, Math.max(since, until), now + DISCOVERY_INTERVAL);
       report.imported += fresh.length;
       if (fresh.length) console.log(`[social] discovered ${fresh.length} ${integration.provider} post(s) on @${integration.profile ?? integration.id}`);

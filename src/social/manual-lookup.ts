@@ -55,7 +55,7 @@ export function lookupInterval(ageSeconds: number): number {
 
 /** Lowercased words, links and punctuation dropped — captions survive a
  *  cross-post with different spacing, emoji and link previews. */
-function captionKey(text: string): string {
+export function captionKey(text: string): string {
   return text
     .normalize('NFKC')
     .toLowerCase()

@@ -10,6 +10,7 @@ import type { GroupWriteResult } from './store.js';
 import { laneAndPrimary, parseStoredTags } from './rotation.js';
 import { routeLinks, type LinkRouteError } from './links.js';
 import { TRIAL_GRADUATIONS, trialGraduation, trialReelProblem, wantsTrialReel, type TrialGraduation } from './trial-reels.js';
+import { parseSuggestion } from './suggestions.js';
 import { METRIC_KEYS } from './types.js';
 import type { MediaContent, MetricKey, ProviderId, SocialIntegrationRow, SocialPostRow } from './types.js';
 
@@ -37,6 +38,12 @@ export interface CalendarGroup {
     needsReconnect?: boolean;
     /** Instagram: goes out (or went out) as a Trial Reel — non-followers first. */
     trialReel?: true;
+    /** The platform confirmed the post deleted (the row stays until the user deletes it). */
+    deleted?: true;
+    deletedAt?: number;
+    /** MANUAL posts without a link: the account's post that is most likely
+     *  this one — the user confirms or rejects it (suggestions.ts). */
+    suggestion?: { url: string; publishedAt: number; text: string };
     /** Published posts only, once synced (src/social/metrics.ts). */
     metrics?: Record<MetricKey, number | null> & {
       syncedAt: number;
@@ -84,6 +91,8 @@ export function groupRows(rows: SocialPostRow[]): CalendarGroup[] {
       releaseUrl: row.release_url ?? null,
       error: row.error ?? null,
       ...(row.provider === 'instagram' && wantsTrialReel(safeSettings(row.settings)) ? { trialReel: true as const } : {}),
+      ...(row.deleted_at ? { deleted: true as const, deletedAt: row.deleted_at } : {}),
+      ...suggestionOf(row),
       ...(row.metrics_synced_at
         ? {
             metrics: {
@@ -114,6 +123,12 @@ export function groupRows(rows: SocialPostRow[]): CalendarGroup[] {
     else if (group.posts.every((p) => p.state === 'PUBLISHED' || p.state === 'MANUAL')) group.state = 'published';
   }
   return [...byGroup.values()];
+}
+
+function suggestionOf(row: SocialPostRow): { suggestion?: { url: string; publishedAt: number; text: string } } {
+  if (row.state !== 'MANUAL' || row.release_url || row.release_id) return {};
+  const candidate = parseSuggestion(row.suggestion).candidate;
+  return candidate ? { suggestion: { url: candidate.url, publishedAt: candidate.publishedAt, text: candidate.text } } : {};
 }
 
 /** The group shows one media list (the first row's); a thumbnail set on only
@@ -277,6 +292,7 @@ export async function createPost(
     })),
   );
 
+  if (manual) await socialStore.discoverSoon(valid.map((integration) => integration.id));
   return { ok: true, groupId, posts: valid.length, publishDate, draft: asDraft, manual, skipped };
 }
 
@@ -333,6 +349,10 @@ export async function markManualVisible(owners: string[], target: { groupId?: st
     links = routed.links;
   }
   const { processing, count } = await applyToOwners(owners, 'marked', (ownerId) => socialStore.markGroupManual(ownerId, target, links));
+  if (count > 0) {
+    const rows = (await Promise.all(owners.map((ownerId) => socialStore.listGroupRows(ownerId, target)))).flat();
+    await socialStore.discoverSoon([...new Set(rows.filter((row) => row.state === 'MANUAL' && !row.release_url).map((row) => row.integration_id))]);
+  }
   const linked = processing > 0 || count === 0 ? [] : [...links].map(([postId, releaseUrl]) => ({ postId, provider: providerOf.get(postId)!, releaseUrl }));
   return { ok: true, processing, count, linked };
 }
