@@ -14,10 +14,16 @@
 //            suggestion) went out within SIBLING_GAP: the user cross-posts by
 //            hand in one sitting
 //   alone  — the only free post within a day of the planned time
+//   ai     — Workers AI (ai-match.ts) read the captions and times and named
+//            this post as the same one: it outranks the word score, so a
+//            caption retyped in other words still gets the right suggestion
 // Pairs scoring MIN_SCORE or more are assigned best first, one post per row
 // and one row per post, so two planned posts never point at the same reel.
+// The model's verdict is kept on the row with the candidate ids it saw and is
+// asked again only when that set changes, a few rows per run.
 
 import * as store from './store.js';
+import { AI_MAX_CANDIDATES, aiPick } from './ai-match.js';
 import { captionKey, LOOKUP_WINDOW, type HeldIds } from './manual-lookup.js';
 import type { RecentPost, SocialPostRow } from './types.js';
 
@@ -32,6 +38,10 @@ const SIBLING_GAP = HOUR;
 export const MIN_SCORE = 0.3;
 /** Rejected ids kept per row. */
 const REJECTED_MAX = 50;
+/** Added to the score of the post the model picked. */
+const AI_BONUS = 2;
+/** Model calls per account per discovery run (cached verdicts are free). */
+export const AI_CALLS_PER_RUN = 4;
 
 const STOP_WORDS = new Set(
   'a an and are as at be but by for from has have i in is it its me my of on or our so that the this to was we were what when with you your'.split(' '),
@@ -44,9 +54,16 @@ export interface Suggestion {
   text: string;
 }
 
+/** The model's last verdict for a row: `key` names what it was shown. */
+export interface AiVerdict {
+  key: string;
+  pick: string | null;
+}
+
 export interface SuggestionState {
   candidate: Suggestion | null;
   rejected: string[];
+  ai?: AiVerdict;
 }
 
 export function parseSuggestion(raw: string | null | undefined): SuggestionState {
@@ -58,14 +75,16 @@ export function parseSuggestion(raw: string | null | undefined): SuggestionState
       c && typeof c.releaseId === 'string' && typeof c.url === 'string' && typeof c.publishedAt === 'number'
         ? { releaseId: c.releaseId, url: c.url, publishedAt: c.publishedAt, text: typeof c.text === 'string' ? c.text : '' }
         : null;
-    return { candidate, rejected: Array.isArray(v?.rejected) ? v.rejected.filter((id): id is string => typeof id === 'string') : [] };
+    const rejected = Array.isArray(v?.rejected) ? v.rejected.filter((id): id is string => typeof id === 'string') : [];
+    const ai = v?.ai && typeof v.ai.key === 'string' && (typeof v.ai.pick === 'string' || v.ai.pick === null) ? { key: v.ai.key, pick: v.ai.pick } : undefined;
+    return ai ? { candidate, rejected, ai } : { candidate, rejected };
   } catch {
     return { candidate: null, rejected: [] };
   }
 }
 
 function serialize(state: SuggestionState): string | null {
-  return state.candidate || state.rejected.length ? JSON.stringify(state) : null;
+  return state.candidate || state.rejected.length || state.ai ? JSON.stringify(state) : null;
 }
 
 function words(text: string): Set<string> {
@@ -88,9 +107,15 @@ export interface PickInput {
   siblings: Map<string, number[]>;
 }
 
-/** Best candidate per pending row (null = nothing likely enough). */
-export function pickSuggestions({ pending, recent, ids, siblings }: PickInput): Map<string, RecentPost | null> {
-  const pairs: Array<{ row: string; post: RecentPost; score: number }> = [];
+interface ScoredPair {
+  row: string;
+  post: RecentPost;
+  score: number;
+}
+
+/** Every (row, candidate post) pair with its word/time score, best first. */
+export function scorePairs({ pending, recent, ids, siblings }: PickInput): ScoredPair[] {
+  const pairs: ScoredPair[] = [];
   const free = recent.filter((p) => !ids.held.has(p.id));
   for (const row of pending) {
     const rejected = new Set(parseSuggestion(row.suggestion).rejected);
@@ -103,11 +128,20 @@ export function pickSuggestions({ pending, recent, ids, siblings }: PickInput): 
       const time = 1 - Math.abs(post.publishedAt - row.publish_date) / SUGGEST_WINDOW;
       const crossPosted = sibling.some((t) => Math.abs(t - post.publishedAt) <= SIBLING_GAP) ? 1 : 0;
       const alone = nearDay.length === 1 && nearDay[0] === post ? 1 : 0;
-      const score = 0.6 * text + 0.25 * time + 0.4 * crossPosted + 0.15 * alone;
-      if (score >= MIN_SCORE) pairs.push({ row: row.id, post, score });
+      pairs.push({ row: row.id, post, score: 0.6 * text + 0.25 * time + 0.4 * crossPosted + 0.15 * alone });
     }
   }
-  pairs.sort((a, b) => b.score - a.score);
+  return pairs.sort((a, b) => b.score - a.score);
+}
+
+/** Best candidate per pending row (null = nothing likely enough). `aiPicks`:
+ *  row id → the post id the model named for it. */
+export function pickSuggestions(input: PickInput, aiPicks: Map<string, string> = new Map()): Map<string, RecentPost | null> {
+  const { pending } = input;
+  const pairs = scorePairs(input)
+    .map((p) => (aiPicks.get(p.row) === p.post.id ? { ...p, score: p.score + AI_BONUS } : p))
+    .filter((p) => p.score >= MIN_SCORE)
+    .sort((a, b) => b.score - a.score);
   const out = new Map<string, RecentPost | null>(pending.map((r) => [r.id, null]));
   const used = new Set<string>();
   for (const { row, post } of pairs) {
@@ -130,6 +164,37 @@ function siblingTimes(rows: SocialPostRow[]): Map<string, number[]> {
   return out;
 }
 
+/** What the model is shown for a row: its caption, planned time and candidates. */
+function aiKey(row: SocialPostRow, candidates: RecentPost[]): string {
+  let h = 0;
+  for (const ch of `${row.publish_date}|${row.content ?? ''}`) h = (Math.imul(h, 31) + ch.charCodeAt(0)) | 0;
+  return `${(h >>> 0).toString(36)}:${candidates.map((p) => p.id).sort().join(',')}`;
+}
+
+/** The model's verdict per row: cached when it saw the same candidates, asked
+ *  again (up to AI_CALLS_PER_RUN rows) when they changed. Rows it could not
+ *  judge keep their old verdict, if any, and fall back to word scoring. */
+async function aiVerdicts(pending: SocialPostRow[], scored: ScoredPair[]): Promise<Map<string, AiVerdict>> {
+  const out = new Map<string, AiVerdict>();
+  let calls = 0;
+  for (const row of pending) {
+    const candidates = scored.filter((p) => p.row === row.id).slice(0, AI_MAX_CANDIDATES).map((p) => p.post);
+    if (!candidates.length) continue;
+    const key = aiKey(row, candidates);
+    const cached = parseSuggestion(row.suggestion).ai;
+    if (cached?.key === key) {
+      out.set(row.id, cached);
+      continue;
+    }
+    const pick = calls < AI_CALLS_PER_RUN ? await aiPick(row, candidates) : undefined;
+    // No binding or the model failed: no more calls this run.
+    calls = pick === undefined ? AI_CALLS_PER_RUN : calls + 1;
+    if (pick !== undefined) out.set(row.id, { key, pick });
+    else if (cached) out.set(row.id, cached);
+  }
+  return out;
+}
+
 /** Refresh the suggestions of an account's pending MANUAL rows from a fresh
  *  listing. Rows the user already gave a link to are left alone (the lookup
  *  matches those by the link). Returns how many rows now carry a candidate. */
@@ -137,7 +202,10 @@ export async function refreshSuggestions(integrationId: string, recent: RecentPo
   const pending = (await store.pendingManualPosts(integrationId, now - LOOKUP_WINDOW, now + SUGGEST_AHEAD)).filter((r) => !r.release_url);
   if (!pending.length) return 0;
   const siblings = siblingTimes(await store.groupSiblings([...new Set(pending.map((r) => r.group_id))], integrationId));
-  const picks = pickSuggestions({ pending, recent, ids, siblings });
+  const input = { pending, recent, ids, siblings };
+  const verdicts = await aiVerdicts(pending, scorePairs(input));
+  const aiPicks = new Map([...verdicts].flatMap(([row, v]) => (v.pick ? [[row, v.pick] as const] : [])));
+  const picks = pickSuggestions(input, aiPicks);
   const updates: Array<{ id: string; suggestion: string | null }> = [];
   let suggested = 0;
   for (const row of pending) {
@@ -145,7 +213,8 @@ export async function refreshSuggestions(integrationId: string, recent: RecentPo
     const post = picks.get(row.id);
     const candidate = post ? { releaseId: post.id, url: post.permalink, publishedAt: post.publishedAt, text: (post.title || post.text).slice(0, 200) } : null;
     if (candidate) suggested++;
-    const next = serialize({ candidate, rejected: before.rejected });
+    const ai = verdicts.get(row.id);
+    const next = serialize(ai ? { candidate, rejected: before.rejected, ai } : { candidate, rejected: before.rejected });
     if (next !== (row.suggestion ?? null)) updates.push({ id: row.id, suggestion: next });
   }
   await store.saveSuggestions(updates);
