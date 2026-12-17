@@ -6,12 +6,17 @@
 //          400 time_in_past before now + 4 min, src/social/publish-window.ts);
 //          body {thumbnail, postId?} sets the cover, also on published YouTube posts
 //          body {state:'DRAFT'} takes a queued group back to draft (keeps its time);
+//          body {state:'QUEUE', publishDate} schedules a draft — or hands a manual
+//          group's unposted posts back to the auto-poster (SLA-1956);
 //          body {state:'MANUAL', postId?, releaseUrl?, releaseUrls?} marks it posted manually;
 //          each link lands only on the post of its own platform
 //          body {trialReel: boolean, trialGraduation?, postId?} turns Instagram Trial
 //          Reels on/off for the not-yet-published Instagram posts (SLA-1949)
 //          body {suggestion:'accept'|'reject', postId} answers a manual post's
 //          "is this your post?" suggestion (SLA-1955, src/social/suggestions.ts)
+//          body {integrationIds, settings?} sets the accounts the group goes out
+//          on: ticked accounts are added in the group's mode, unticked ones
+//          removed unless already posted (SLA-1956)
 //   DELETE /api/social/posts?id=<group>  → delete a group (PROCESSING rows survive)
 //
 // Auth: Supabase access token; teams share visibility both ways — every query
@@ -25,7 +30,7 @@ import { socialStore, visibleOwnerIds, type MediaContent } from '../src/social/i
 import { socialConfigFromEnv } from './social.js';
 import { setPostThumbnail } from '../src/social/thumbnail.js';
 import { answerSuggestion } from '../src/social/suggestions.js';
-import { applyToOwners, createPost, deleteVisible, listCalendar, markManualVisible, setTrialReelVisible, type CreatePostInput } from '../src/social/posting.js';
+import { applyToOwners, automateVisible, createPost, deleteVisible, listCalendar, markManualVisible, setAccountsVisible, setTrialReelVisible, type CreatePostInput } from '../src/social/posting.js';
 import type { GroupWriteResult } from '../src/social/store.js';
 import { publishDateProblem } from '../src/social/publish-window.js';
 
@@ -128,6 +133,10 @@ export async function PATCH(request: Request): Promise<Response> {
     trialGraduation?: string;
     /** The user's answer to postId's "is this your post?" suggestion. */
     suggestion?: string;
+    /** The accounts the group goes out on (adds and removes rows). */
+    integrationIds?: string[];
+    /** With integrationIds: per-integration settings for added accounts (Pinterest board). */
+    settings?: Record<string, Record<string, unknown>>;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -188,6 +197,18 @@ export async function PATCH(request: Request): Promise<Response> {
     return json(200, payload, request);
   }
 
+  // The accounts it goes out on: new ones join in the group's mode.
+  if (Array.isArray(body.integrationIds)) {
+    const settings = body.settings && typeof body.settings === 'object' && !Array.isArray(body.settings) ? body.settings : {};
+    const result = await setAccountsVisible(owners, id, body.integrationIds, settings, (date) => publishDateProblem(date, Date.now()));
+    if (!result.ok) {
+      const { ok: _ok, status, ...payload } = result;
+      return json(status, payload, request);
+    }
+    const { ok: _ok, ...payload } = result;
+    return json(200, payload, request);
+  }
+
   // Posted manually: the engine skips these rows from now on.
   if (body.state === 'MANUAL') {
     const urls = [body.releaseUrl, ...(Array.isArray(body.releaseUrls) ? body.releaseUrls : [])]
@@ -227,7 +248,8 @@ export async function PATCH(request: Request): Promise<Response> {
   }
 
   // Schedule a draft (DRAFT → QUEUE — or SCRUB when the media still carries
-  // scrub marks) with a date.
+  // scrub marks) with a date. A group with no draft rows is a manual one
+  // going back to the auto-poster (SLA-1956): its unposted posts are queued.
   if (body.state === 'QUEUE') {
     const publishDate = Math.floor(Number(body.publishDate));
     if (!Number.isFinite(publishDate)) return json(400, { error: 'invalid_publish_date' }, request);
@@ -236,7 +258,15 @@ export async function PATCH(request: Request): Promise<Response> {
     const { processing, count, mismatched } = await applyToVisible('scheduled', (ownerId) =>
       socialStore.scheduleGroup(ownerId, id, publishDate, body.stripMetadata ? 'SCRUB' : 'QUEUE'),
     );
-    return processingGuard({ processing, mismatched }, { scheduled: count, publishDate });
+    if (processing > 0 || count > 0 || mismatched > 0) return processingGuard({ processing, mismatched }, { scheduled: count, publishDate });
+    const automated = await automateVisible(owners, id, publishDate, Boolean(body.stripMetadata));
+    if (!automated.ok) {
+      // Nothing manual either: answer as before (nothing scheduled).
+      if (automated.error !== 'invalid_for_provider') return json(200, { scheduled: 0, publishDate }, request);
+      const { ok: _ok, status, ...payload } = automated;
+      return json(status, payload, request);
+    }
+    return processingGuard(automated, { scheduled: automated.automated, publishDate, skipped: automated.skipped });
   }
 
   // Plain reschedule (the calendar drag). Never into the past: a queued post

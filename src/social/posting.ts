@@ -357,6 +357,159 @@ export async function markManualVisible(owners: string[], target: { groupId?: st
   return { ok: true, processing, count, linked };
 }
 
+// ── manual → auto, and the group's accounts (SLA-1956) ──────────────────────
+
+/** A MANUAL row the user has not posted yet — no link, no platform id. */
+function unpostedManual(row: SocialPostRow): boolean {
+  return row.state === 'MANUAL' && !row.release_id && !row.release_url;
+}
+
+/** Rows an account change may delete: nothing that went out or is going out. */
+function removable(row: SocialPostRow): boolean {
+  return ['QUEUE', 'ERROR', 'DRAFT', 'SCRUB'].includes(row.state) || unpostedManual(row);
+}
+
+type Skipped = Array<{ provider: string; message: string }>;
+
+/** Why the auto-poster cannot publish this on `integration` (undefined = it
+ *  can; a missing integration is one that needs a reconnect). Same checks as
+ *  a new scheduled post: a usable token and the platform rules. */
+function autoPostProblem(integration: SocialIntegrationRow | undefined, settings: Record<string, unknown>, content: string, media: MediaContent[]): string | undefined {
+  if (!integration) return 'the account needs a reconnect';
+  const validity = getProvider(createRegistry({}), integration.provider).checkValidity({ message: content, settings, media });
+  if (validity !== true) return validity;
+  if (integration.provider === 'instagram' && wantsTrialReel(settings)) return trialReelProblem(integration, media) ?? undefined;
+  return undefined;
+}
+
+export type AutomateResult =
+  | { ok: true; automated: number; processing: number; mismatched: number; publishDate: number; skipped: Skipped }
+  | { ok: false; status: 404 | 422; error: 'not_found' | 'nothing_to_automate' | 'invalid_for_provider'; skipped?: Skipped };
+
+/**
+ * Manual → auto: the group's MANUAL posts the user has not posted yet go back
+ * to the auto-poster at `publishDate` (QUEUE, or SCRUB with stripMetadata).
+ * Each is checked like a new scheduled post — an account that needs a
+ * reconnect or a platform that refuses the media is skipped with its reason
+ * and stays manual; 422 when none can go. Linked (already posted) rows stay.
+ * The caller enforces the publish window.
+ */
+export async function automateVisible(owners: string[], groupId: string, publishDate: number, stripMetadata = false): Promise<AutomateResult> {
+  const rows = (await Promise.all(owners.map((ownerId) => socialStore.listGroupRows(ownerId, { groupId })))).flat();
+  if (!rows.length) return { ok: false, status: 404, error: 'not_found' };
+  const candidates = rows.filter(unpostedManual);
+  if (!candidates.length) return { ok: false, status: 422, error: 'nothing_to_automate' };
+
+  const healthy = new Map((await visibleIntegrations(owners, true)).map((i) => [i.id, i]));
+  const valid: SocialPostRow[] = [];
+  const skipped: Skipped = [];
+  for (const row of candidates) {
+    const problem = autoPostProblem(healthy.get(row.integration_id), safeSettings(row.settings), row.content ?? '', safeMedia(row.media));
+    if (problem) skipped.push({ provider: row.provider, message: problem });
+    else valid.push(row);
+  }
+  if (!valid.length) return { ok: false, status: 422, error: 'invalid_for_provider', skipped };
+
+  const target = stripMetadata ? 'SCRUB' : 'QUEUE';
+  const { processing, count, mismatched } = await applyToOwners(owners, 'automated', (ownerId) =>
+    socialStore.automateGroup(ownerId, groupId, valid.filter((row) => row.owner_id === ownerId).map((row) => row.id), publishDate, target),
+  );
+  return { ok: true, automated: count, processing, mismatched, publishDate, skipped };
+}
+
+export type SetAccountsResult =
+  | { ok: true; added: Array<{ postId: string; integrationId: string; provider: ProviderId }>; removed: number; skipped: Skipped; processing: number }
+  | { ok: false; status: 400 | 404 | 409 | 422; error: string; message?: string; skipped?: Skipped };
+
+/**
+ * Set the accounts a group goes out on. Newly ticked accounts get a row
+ * cloned from the group (caption, media, time) in the group's own mode: a
+ * draft stays a draft, a manual post stays manual, anything else is queued
+ * for the auto-poster (and checked like a new post — a refused account is
+ * skipped with its reason). Unticked accounts lose their row unless it
+ * already went out (published, publishing, or posted by hand with a link):
+ * those are refused with 409 `posted`. `settings` is per integration id, as
+ * on create (a Pinterest board). `publishWindowProblem` vets the group's time
+ * when the new rows would auto-post (publish-window.ts; the caller owns the clock).
+ */
+export async function setAccountsVisible(
+  owners: string[],
+  groupId: string,
+  integrationIds: string[],
+  settings: Record<string, Record<string, unknown>> = {},
+  publishWindowProblem?: (publishDate: number) => { error: string; message: string } | null,
+): Promise<SetAccountsResult> {
+  const wanted = [...new Set(integrationIds.filter((id) => typeof id === 'string' && id))];
+  if (!wanted.length) return { ok: false, status: 400, error: 'no_integrations', message: 'Keep at least one account — or delete the post.' };
+  const rows = (await Promise.all(owners.map((ownerId) => socialStore.listGroupRows(ownerId, { groupId })))).flat();
+  if (!rows.length) return { ok: false, status: 404, error: 'not_found' };
+  if (rows.some((row) => row.state === 'PROCESSING')) return { ok: false, status: 409, error: 'processing', message: 'A post in this group is publishing right now — try again in a moment.' };
+
+  const dropping = rows.filter((row) => !wanted.includes(row.integration_id));
+  const stuck = dropping.filter((row) => !removable(row));
+  if (stuck.length) {
+    return { ok: false, status: 409, error: 'posted', message: `Already posted on ${[...new Set(stuck.map((row) => row.provider))].join(', ')} — that account stays on the post.` };
+  }
+
+  const have = new Set(rows.map((row) => row.integration_id));
+  const adding = wanted.filter((id) => !have.has(id));
+  const added: Array<{ postId: string; integrationId: string; provider: ProviderId }> = [];
+  const skipped: Skipped = [];
+  if (adding.length) {
+    // The group's mode, read off the rows that have not gone out.
+    const open = rows.filter(removable);
+    if (!open.length) return { ok: false, status: 409, error: 'published', message: 'This post already went out — create a new post for another account.' };
+    const template = open[0]!;
+    const state: 'DRAFT' | 'MANUAL' | 'SCRUB' | 'QUEUE' = open.every((row) => row.state === 'DRAFT')
+      ? 'DRAFT'
+      : open.every((row) => row.state === 'MANUAL')
+        ? 'MANUAL'
+        : open.some((row) => row.state === 'SCRUB')
+          ? 'SCRUB'
+          : 'QUEUE';
+    const media = safeMedia((open.find((row) => row.state === state) ?? template).media);
+    const content = template.content ?? '';
+    const publishDate = Number(template.publish_date);
+    if (state === 'QUEUE' || state === 'SCRUB') {
+      const tooSoon = publishWindowProblem?.(publishDate);
+      if (tooSoon) return { ok: false, status: 400, ...tooSoon };
+    }
+
+    const manual = state === 'MANUAL';
+    const integrations = new Map((await visibleIntegrations(owners, !manual)).map((i) => [i.id, i]));
+    const valid: SocialIntegrationRow[] = [];
+    for (const id of adding) {
+      const integration = integrations.get(id);
+      const own = integration ? withDefaultBoard(integration, settings[id] ?? {}) : {};
+      const problem = manual ? (integration ? undefined : 'account not found') : autoPostProblem(integration, own, content, media);
+      if (problem) skipped.push({ provider: integration?.provider ?? id, message: problem });
+      else valid.push(integration!);
+    }
+    if (!valid.length) return { ok: false, status: 422, error: 'invalid_for_provider', skipped };
+
+    const inputs = valid.map((integration) => ({
+      id: crypto.randomUUID(),
+      groupId,
+      ownerId: template.owner_id,
+      integration,
+      publishDate,
+      content,
+      settings: withDefaultBoard(integration, settings[integration.id] ?? {}),
+      media,
+      state,
+    }));
+    await socialStore.createPostGroup(inputs);
+    for (const input of inputs) added.push({ postId: input.id, integrationId: input.integration.id, provider: input.integration.provider });
+    if (manual) await socialStore.discoverSoon(valid.map((integration) => integration.id));
+  }
+
+  // Added before removed, so the group never goes empty in between.
+  const { processing, count } = await applyToOwners(owners, 'removed', (ownerId) =>
+    socialStore.removeGroupPosts(ownerId, groupId, dropping.filter((row) => row.owner_id === ownerId).map((row) => row.id)),
+  );
+  return { ok: true, added, removed: count, skipped, processing };
+}
+
 // ── trial reels ─────────────────────────────────────────────────────────────
 
 export type TrialReelResult =
