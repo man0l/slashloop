@@ -284,6 +284,9 @@ export function consentPage(): string {
   `);
 }
 
+/** The Slashloop iOS app's App Store listing (app 6848631972). */
+export const APP_STORE_URL = 'https://apps.apple.com/app/id6848631972';
+
 /**
  * /app/pair — sign the Slashloop iOS app in (SLA-1953, api/app-pair.ts).
  *
@@ -293,6 +296,9 @@ export function consentPage(): string {
  *                bound to the app's PKCE ?challenge= and hands it back by
  *                redirecting to slashloop://pair, which the app's
  *                ASWebAuthenticationSession catches.
+ *
+ * The QR page also offers the App Store install (badge + a second QR) for
+ * visitors who don't have the app yet; in-app sign-in hides it.
  *
  * Signed out, both bounce through /login (whose Supabase redirect URL is
  * already allow-listed) and come back here.
@@ -305,6 +311,16 @@ export function appPairPage(): string {
     <div id="qr" style="display:grid;place-items:center;min-height:240px"></div>
     <p class="mono" id="meta"></p>
     <p class="err" id="err"></p>
+    <details id="getApp" style="margin-top:8px">
+      <summary style="cursor:pointer;font-size:14px;font-weight:600">No app yet? Get it on the App Store</summary>
+      <div style="display:flex;align-items:center;gap:16px;margin-top:12px">
+        <canvas id="storeQr"></canvas>
+        <div>
+          <p style="margin:0 0 10px">Scan with your iPhone camera to install Slashloop, then come back to this code.</p>
+          <a href="${APP_STORE_URL}" target="_blank" rel="noopener noreferrer"><img src="https://slashloop.dev/app-store-badge.svg" alt="Download on the App Store" width="120" height="40"/></a>
+        </div>
+      </div>
+    </details>
     <script type="importmap">
     {
       "imports": {
@@ -342,6 +358,7 @@ export function appPairPage(): string {
         document.getElementById('title').textContent = 'Opening the app…';
         document.getElementById('lead').textContent = 'Signed in as ' + (session.user.email || 'you') + '. Handing you back to Slashloop.';
         qrEl.style.display = 'none';
+        document.getElementById('getApp').style.display = 'none';
         if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) {
           errEl.textContent = 'Start the sign-in from the Slashloop app.';
         } else {
@@ -349,6 +366,7 @@ export function appPairPage(): string {
           if (data) location.href = data.link;
         }
       } else {
+        QRCode.toCanvas(document.getElementById('storeQr'), ${JSON.stringify(APP_STORE_URL)}, { width: 96, margin: 1, errorCorrectionLevel: 'M' });
         await showQr();
       }
 
