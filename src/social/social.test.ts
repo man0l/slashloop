@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import { signOAuthState, verifyOAuthState } from './oauth-state.js';
-import { assertPublicHttpUrl, extractMessage } from './fetch.js';
+import { assertPublicHttpUrl, extractMessage, fetchMediaSize } from './fetch.js';
 import { BadBodyError, classifyHttpError, connectFailureReason } from './errors.js';
 import { TikTokProvider } from './providers/tiktok.js';
 import { YouTubeProvider, youtubeTitleFromCaption } from './providers/youtube.js';
@@ -146,6 +146,36 @@ describe('youtube provider', () => {
     }
     expect(bodies[0].snippet).toMatchObject({ title: 'The hook', description: caption });
     expect(bodies[1].snippet).toMatchObject({ title: 'Manual title', description: caption });
+  });
+
+  test('media size: HEAD content-length, else a 1-byte ranged GET, else BadBodyError (SLA-1970)', async () => {
+    const realFetch = globalThis.fetch;
+    const respond = (head: Response | 'throw', range: Response) =>
+      (globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+        if (init?.method === 'HEAD') {
+          if (head === 'throw') throw new Error('socket closed');
+          return head;
+        }
+        expect(new Headers(init?.headers).get('range')).toBe('bytes=0-0');
+        return range;
+      }) as typeof fetch);
+    const partial = (total: string) => new Response('x', { status: 206, headers: { 'content-range': `bytes 0-0/${total}` } });
+    try {
+      respond(new Response(null, { status: 200, headers: { 'content-length': '1000' } }), partial('1'));
+      expect(await fetchMediaSize('https://cdn.example/clip.mp4')).toBe(1000);
+      respond(new Response(null, { status: 200 }), partial('1314875'));
+      expect(await fetchMediaSize('https://cdn.example/clip.mp4')).toBe(1314875);
+      respond(new Response(null, { status: 404 }), partial('1314875'));
+      expect(await fetchMediaSize('https://cdn.example/clip.mp4')).toBe(1314875);
+      respond('throw', partial('42'));
+      expect(await fetchMediaSize('https://cdn.example/clip.mp4')).toBe(42);
+      respond(new Response(null, { status: 200 }), new Response('whole file', { status: 200 }));
+      await expect(fetchMediaSize('https://cdn.example/clip.mp4')).rejects.toThrow('Could not determine the media size');
+      respond(new Response(null, { status: 200 }), partial('*'));
+      await expect(fetchMediaSize('https://cdn.example/clip.mp4')).rejects.toBeInstanceOf(BadBodyError);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 
   test('classify flags expired Google grants and daily upload limits', () => {
