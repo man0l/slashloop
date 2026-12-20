@@ -135,13 +135,26 @@ export async function fetchMediaRange(url: string, start: number, end: number): 
 }
 
 /** HEAD for the total byte size (chunk-count math input); 0/negative/NaN
- *  sizes are rejected up front rather than poisoning the chunk plan. */
+ *  sizes are rejected up front rather than poisoning the chunk plan. A HEAD
+ *  without a usable content-length (seen from the Worker on our own
+ *  reel-remotion workers.dev URLs, SLA-1970) falls back to a one-byte ranged
+ *  GET and reads the total from Content-Range — the upload needs Range
+ *  support anyway, so this asks nothing more of the store. */
 export async function fetchMediaSize(url: string): Promise<number> {
   assertPublicHttpUrl(url);
-  const head = await fetch(url, { method: 'HEAD', headers: { 'accept-encoding': 'identity' } });
-  const length = Number(head.headers.get('content-length'));
-  if (!head.ok || !Number.isFinite(length) || length <= 0) {
+  const head = await fetch(url, { method: 'HEAD', headers: { 'accept-encoding': 'identity' } }).catch(() => undefined);
+  const length = Number(head?.headers.get('content-length'));
+  if (head?.ok && Number.isFinite(length) && length > 0) return length;
+
+  const probe = await fetch(url, { headers: { Range: 'bytes=0-0', 'accept-encoding': 'identity' } }).catch(() => undefined);
+  const total = Number(probe?.headers.get('content-range')?.match(/\/(\d+)\s*$/)?.[1]);
+  try {
+    await probe?.body?.cancel();
+  } catch {
+    /* already closed */
+  }
+  if (probe?.status !== 206 || !Number.isFinite(total) || total <= 0) {
     throw new BadBodyError('Could not determine the media size for upload');
   }
-  return length;
+  return total;
 }
