@@ -18,6 +18,7 @@ import { registerStudioTools } from './tools/studio.js';
 import { registerWorkspaceTools } from './tools/workspaces.js';
 import { registerExperimentTools } from './tools/experiments.js';
 import { registerSocialTools } from './tools/social.js';
+import { registerCommentDmTools } from './tools/comment-dm.js';
 import { withCreditUsd } from './lib/credit-usd.js';
 import { applyToolAnnotations } from './tools/annotations.js';
 
@@ -41,5 +42,6 @@ export function registerAllTools(server: McpServer) {
   registerWorkspaceTools(server);
   registerExperimentTools(server);
   registerSocialTools(server);
+  registerCommentDmTools(server);
   applyToolAnnotations(server);
 }

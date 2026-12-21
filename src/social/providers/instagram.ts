@@ -39,6 +39,27 @@ const GRAPH = 'https://graph.instagram.com';
 /** Meta's per-image alt_text cap. */
 const ALT_TEXT_MAX = 1000;
 
+/** Extra scopes for comment-to-DM (src/social/comment-dm.ts): read comments on
+ *  the account's media and answer them with a Private Reply. Requested only by
+ *  the comment-DM connect link (connect_instagram_comment_dm), never by the
+ *  plain connect, so accounts that never turn the feature on are not asked
+ *  for messaging access. */
+export const COMMENT_DM_SCOPES = ['instagram_business_manage_comments', 'instagram_business_manage_messages'];
+
+/** Meta's cap on a Private Reply's text (Instagram messaging text limit). */
+export const PRIVATE_REPLY_MAX = 1000;
+
+export interface InstagramComment {
+  id: string;
+  mediaId: string;
+  text: string;
+  /** Unix seconds. */
+  createdAt: number;
+  username: string;
+  /** Instagram-scoped id of the commenter, when Meta returns it. */
+  fromId: string | null;
+}
+
 // Without cover_url/thumb_offset Instagram uses frame 0 of the MP4, which is
 // blank for reels that fade their content in. 1s lands on a settled frame.
 export const DEFAULT_THUMB_OFFSET_MS = 1000;
@@ -135,6 +156,59 @@ export class InstagramProvider implements SocialProvider {
     });
   }
 
+  /** The account's media published at or after `since` (unix s), newest
+   *  first, at most `limit` (instagram_business_basic). */
+  async recentMedia(token: string, since: number, limit: number): Promise<Array<{ id: string; publishedAt: number }>> {
+    const res = await this.graph<{ data?: Array<{ id?: string; timestamp?: string }> }>('/me/media', {
+      fields: 'id,timestamp',
+      limit: String(Math.max(limit, 1)),
+      access_token: token,
+    });
+    return (res.data ?? [])
+      .flatMap((m) => {
+        const publishedAt = metaTime(m.timestamp);
+        return m.id && publishedAt !== null && publishedAt >= since ? [{ id: String(m.id), publishedAt }] : [];
+      })
+      .slice(0, limit);
+  }
+
+  /** Top-level comments on one media object, newest first
+   *  (instagram_business_manage_comments). */
+  async mediaComments(token: string, mediaId: string, limit = 50): Promise<InstagramComment[]> {
+    const res = await this.graph<{ data?: Array<{ id?: string; text?: string; timestamp?: string; username?: string; from?: { id?: string; username?: string } }> }>(
+      `/${mediaId}/comments`,
+      { fields: 'id,text,timestamp,username,from', limit: String(limit), access_token: token },
+    );
+    return (res.data ?? []).flatMap((c) => {
+      const createdAt = metaTime(c.timestamp);
+      if (!c.id || createdAt === null) return [];
+      return [{
+        id: String(c.id),
+        mediaId,
+        text: c.text ?? '',
+        createdAt,
+        username: String(c.from?.username ?? c.username ?? ''),
+        fromId: c.from?.id ? String(c.from.id) : null,
+      }];
+    });
+  }
+
+  /** Send one Private Reply: a DM to the person who wrote `commentId`
+   *  (instagram_business_manage_messages). Meta allows one per comment, within
+   *  7 days of it. Returns the message id. */
+  async sendPrivateReply(token: string, igUserId: string, commentId: string, text: string): Promise<string> {
+    const base = `${GRAPH}/${this.graphVersion}`;
+    const response = await providerFetch(`${base}/${igUserId}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ recipient: { comment_id: commentId }, message: { text: text.slice(0, PRIVATE_REPLY_MAX) } }),
+      classify: this.classify,
+    });
+    const body = (await response.json()) as { message_id?: string };
+    if (!body?.message_id) throw new BadBodyError('Instagram did not return a message id for the private reply');
+    return String(body.message_id);
+  }
+
   classify = (body: string, status: number): 'refresh-token' | 'reconnect' | 'bad-body' | 'retry' | undefined => {
     if (status === 401) return 'refresh-token';
     try {
@@ -150,15 +224,16 @@ export class InstagramProvider implements SocialProvider {
     return status >= 500 ? 'retry' : status >= 400 ? 'bad-body' : undefined;
   };
 
-  async generateAuthUrl(cfg: SocialConfig, redirectUri: string, state: string): Promise<string> {
+  async generateAuthUrl(cfg: SocialConfig, redirectUri: string, state: string, options: { extraScopes?: string[] } = {}): Promise<string> {
     this.configure(cfg);
     if (!this.clientId) throw new BadBodyError('Instagram app is not configured');
+    const scopes = [...new Set([...this.scopes, ...(options.extraScopes ?? [])])];
     const params = new URLSearchParams({
       client_id: this.clientId,
       redirect_uri: redirectUri,
       state,
       response_type: 'code',
-      scope: this.scopes.join(','),
+      scope: scopes.join(','),
       // Always show the account picker so a creator who is logged into the
       // wrong Instagram account can switch instead of silently reconnecting it.
       force_reauth: 'true',

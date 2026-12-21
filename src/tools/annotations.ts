@@ -97,6 +97,9 @@ export const TOOL_ANNOTATION_ROWS = {
   // Social posting
   list_social_accounts: ['List Social Accounts', T, F, T, F], // DB read, tokens never returned
   tag_social_account: ['Tag Social Account', F, F, T, F], // sets the tag list
+  connect_instagram_comment_dm: ['Connect Instagram for Comment DMs', T, F, F, F], // signs a fresh OAuth link; changes nothing
+  set_comment_dm: ['Set Comment-to-DM Rule', F, F, T, F], // upserts the account's rule
+  get_comment_dm: ['Get Comment-to-DM Rule', T, F, T, F], // DB read
   set_pinterest_default_board: ['Set Pinterest Default Board', F, F, T, F], // sets or clears the account's default board id
   set_rotation: ['Set Posting Rotation', F, F, T, F], // upsert by rotation name
   plan_rotation: ['Plan Posting Rotation', T, F, T, F], // computes a schedule, creates nothing

@@ -15,10 +15,14 @@
 // before the metrics sync, so a post they find gets its first counters in the
 // same tick.
 //
+// Comment-to-DM (src/social/comment-dm.ts) runs right after publishing: it
+// polls the accounts with an enabled rule and answers new comments with a
+// Private Reply. Bounded like the scans (RULES_PER_TICK rules a tick).
+//
 // Last, the profile sync (src/social/profile-sync.ts) re-reads a couple of
 // accounts' handle/name/avatar so a renamed account relabels itself.
 
-import { socialDiscoveryTick, socialEngineTick, socialManualLookupTick, socialMetricsTick, socialProfileSyncTick, socialRefreshScan } from '../../src/social/index.js';
+import { socialCommentDmTick, socialDiscoveryTick, socialEngineTick, socialManualLookupTick, socialMetricsTick, socialProfileSyncTick, socialRefreshScan } from '../../src/social/index.js';
 import { socialConfigFromEnv } from '../social.js';
 import { corsHeaders } from '../../src/lib/cors.js';
 
@@ -44,6 +48,18 @@ async function runTick(request: Request): Promise<Response> {
     socialConfigFromEnv(),
     Number.isFinite(limit) && limit > 0 ? { batchLimit: Math.min(limit, 25) } : {},
   );
+
+  // Comment-to-DM replies. Isolated like the scans below: a platform or D1
+  // failure here never 500s a tick that already published.
+  let commentDm: { due: number; sent: number; failed: number; skipped: number; errors: number; error?: string };
+  try {
+    commentDm = await socialCommentDmTick(socialConfigFromEnv());
+    if (commentDm.due > 0) console.log(`[social] comment-dm: ${JSON.stringify(commentDm)}`);
+  } catch (err) {
+    const message = (err as Error).message || 'comment-dm failed';
+    console.error(`[social] comment-dm failed: ${message}`);
+    commentDm = { due: 0, sent: 0, failed: 0, skipped: 0, errors: 0, error: message };
+  }
 
   // Bounded token refresh. Isolated so a D1 timeout in the scan cannot 500
   // the tick after publishing already ran.
@@ -105,7 +121,7 @@ async function runTick(request: Request): Promise<Response> {
   }
 
   console.log(`[social] tick: ${JSON.stringify(report)}`);
-  return json(200, { ...report, refresh, lookup, discovery, metrics, profiles }, request);
+  return json(200, { ...report, commentDm, refresh, lookup, discovery, metrics, profiles }, request);
 }
 
 /** GET /api/cron/social            → engine tick + bounded refresh scan
