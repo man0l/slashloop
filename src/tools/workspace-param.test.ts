@@ -6,7 +6,7 @@
 import { describe, expect, test, mock, beforeEach } from 'bun:test';
 import { z } from 'zod/v4';
 
-const SOCIAL_TOOL_NAMES = ['list_social_accounts', 'upload_social_media', 'create_social_upload', 'create_social_post', 'list_social_posts', 'get_social_stats', 'reschedule_social_post', 'delete_social_post', 'mark_social_post_manual', 'answer_social_post_suggestion', 'set_social_post_trial_reel', 'set_social_post_thumbnail', 'tag_social_account', 'set_pinterest_default_board', 'set_rotation', 'plan_rotation'];
+const SOCIAL_TOOL_NAMES = ['list_social_accounts', 'upload_social_media', 'create_social_upload', 'create_social_post', 'list_social_posts', 'get_social_stats', 'reschedule_social_post', 'delete_social_post', 'mark_social_post_manual', 'answer_social_post_suggestion', 'set_social_post_trial_reel', 'set_social_post_thumbnail', 'tag_social_account', 'set_pinterest_default_board', 'set_rotation', 'plan_rotation', 'connect_instagram_comment_dm', 'set_comment_dm', 'get_comment_dm'];
 
 const PRIMARY = { id: 'ws-primary', name: 'My workspace' };
 const SECOND = { id: 'ws-second', name: 'faceless maxxing' };
