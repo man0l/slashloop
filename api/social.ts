@@ -3,6 +3,9 @@
 //   GET    /api/social/integrations      → list (tokens stripped)
 //   POST   /api/social/integrations?connect=<provider>
 //                                         → { url } to open the consent screen
+//   POST   /api/social/integrations?connect=instagram&features=comment_dm
+//                                         → same, also asking for comment +
+//                                           messaging access (comment-to-DM)
 //   DELETE /api/social/integrations?id=  → disconnect (+ delete its posts);
 //                                         404 unknown id, 403 not yours/your teammate's
 //
@@ -15,6 +18,7 @@ import { verifySupabaseJwt } from '../remote/auth.js';
 import { parseStoredTags, laneAndPrimary } from '../src/social/rotation.js';
 import { trialEligibility } from '../src/social/trial-reels.js';
 import { corsHeaders, corsPreflight } from '../src/lib/cors.js';
+import { COMMENT_DM_SCOPES, type InstagramProvider } from '../src/social/providers/instagram.js';
 import { signOAuthState, socialStore, getProvider, visibleOwnerIds, managedOwnerIds, createRegistry, type SocialConfig, type ProviderId } from '../src/social/index.js';
 
 const PROVIDERS: ProviderId[] = ['tiktok', 'youtube', 'instagram', 'threads', 'pinterest', 'facebook'];
@@ -183,7 +187,10 @@ export async function POST(request: Request): Promise<Response> {
 
   const state = await signOAuthState(stateSecret(), claims.sub);
   const redirectUri = `${workerOrigin(request)}/api/social/callback/${provider}`;
-  const url = await providerImpl.generateAuthUrl(cfg, redirectUri, state);
+  const wantsCommentDm = provider === 'instagram' && new URL(request.url).searchParams.get('features') === 'comment_dm';
+  const url = wantsCommentDm
+    ? await (providerImpl as InstagramProvider).generateAuthUrl(cfg, redirectUri, state, { extraScopes: COMMENT_DM_SCOPES })
+    : await providerImpl.generateAuthUrl(cfg, redirectUri, state);
   return json(200, { url }, request);
 }
 
