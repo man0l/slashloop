@@ -28,6 +28,7 @@ import * as cronSocial from '../../api/cron/social.js';
 import * as socialIntegrations from '../../api/social.js';
 import * as socialCallback from '../../api/social-callback.js';
 import * as socialPosts from '../../api/social-posts.js';
+import * as socialCommentDm from '../../api/social-comment-dm.js';
 import * as socialStats from '../../api/social-stats.js';
 import * as socialStatsDay from '../../api/social-stats-day.js';
 import * as socialUpload from '../../api/social-upload.js';
@@ -158,6 +159,7 @@ const ROUTES: Route[] = [
   { re: /^\/api\/social\/upload\/raw\/([A-Za-z0-9._-]+)$/, mod: socialUploadRaw, inject: { token: '$1' } },
   { re: /^\/api\/social\/callback\/([^/]+?)$/, mod: socialCallback, inject: { callback: '$1' } },
   { re: /^\/api\/social\/posts$/, mod: socialPosts },
+  { re: /^\/api\/social\/comment-dm$/, mod: socialCommentDm },
   { re: /^\/api\/social\/stats$/, mod: socialStats },
   { re: /^\/api\/social\/stats\/day$/, mod: socialStatsDay },
   { re: /^\/api\/digest-settings$/, mod: digestSettings },
