@@ -62,6 +62,9 @@ export class TikTokProvider implements SocialProvider {
       // (no S256 challenge) — mirror of the behavior proven against the live
       // API; the token exchange below always sends code_verifier=state.
       code_verifier: state,
+      // Always show the consent page. Without it TikTok silently re-links the
+      // signed-in account, so a user can't switch account to add a second one.
+      disable_auto_auth: '1',
     });
     return `https://www.tiktok.com/v2/auth/authorize/?${params.toString()}`;
   }
