@@ -134,14 +134,42 @@ export async function fetchMediaRange(url: string, start: number, end: number): 
   return response;
 }
 
-/** HEAD for the total byte size (chunk-count math input); 0/negative/NaN
- *  sizes are rejected up front rather than poisoning the chunk plan. */
+/** Total byte size of a media file (chunk-count math input). HEAD first; when
+ *  that fails or carries no usable Content-Length (some hosts, Workers
+ *  included, do not reliably send one on HEAD), a one-byte ranged GET, whose
+ *  Content-Range states the total. Nothing exists on the platform yet at this
+ *  point, so anything short of a definite 4xx is transient: the engine tries
+ *  again on a later tick instead of failing the post. */
 export async function fetchMediaSize(url: string): Promise<number> {
   assertPublicHttpUrl(url);
-  const head = await fetch(url, { method: 'HEAD', headers: { 'accept-encoding': 'identity' } });
-  const length = Number(head.headers.get('content-length'));
-  if (!head.ok || !Number.isFinite(length) || length <= 0) {
-    throw new BadBodyError('Could not determine the media size for upload');
+  const head = await probeMedia(url, { method: 'HEAD' });
+  if (head.size) return head.size;
+  const ranged = await probeMedia(url, { headers: { Range: 'bytes=0-0' } });
+  if (ranged.size) {
+    console.warn(`[social] media size for ${url} came from a ranged GET (HEAD: ${head.outcome})`);
+    return ranged.size;
   }
-  return length;
+
+  const detail = `${url} HEAD: ${head.outcome}; GET: ${ranged.outcome}`;
+  const { status } = ranged;
+  if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+    throw new BadBodyError(`Could not read the media file (HTTP ${status}). Check that its URL is still public`, detail);
+  }
+  throw new TransientProviderError(`Could not determine the media size for upload (HEAD: ${head.outcome}; GET: ${ranged.outcome})`, detail);
+}
+
+async function probeMedia(url: string, init: RequestInit): Promise<{ size?: number; status: number; outcome: string }> {
+  let response: Response;
+  try {
+    response = await fetch(url, { ...init, headers: { ...init.headers, 'accept-encoding': 'identity' }, signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS) });
+  } catch (err) {
+    return { status: 0, outcome: (err as Error).message };
+  }
+  await response.body?.cancel().catch(() => undefined);
+  const { status } = response;
+  if (!response.ok) return { status, outcome: `HTTP ${status}` };
+  // On a 206 Content-Length is the length of the part, never the total.
+  const total = status === 206 ? response.headers.get('content-range')?.match(/\/(\d+)$/)?.[1] : response.headers.get('content-length');
+  const size = Number(total);
+  return Number.isSafeInteger(size) && size > 0 ? { size, status, outcome: 'ok' } : { status, outcome: `HTTP ${status} without a size` };
 }

@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite';
 import { readFileSync } from 'node:fs';
 import { setActiveClient } from '../store.js';
 import { socialEngineTick } from './engine.js';
-import { RefreshTokenError } from './errors.js';
+import { RefreshTokenError, TransientProviderError } from './errors.js';
 import { PinterestProvider } from './providers/pinterest.js';
 
 const NOW = 1_800_000_000;
@@ -111,6 +111,26 @@ describe('auth-rejected in-flight post', () => {
       status.mockRestore();
       refresh.mockRestore();
       warn.mockRestore();
+    }
+  });
+});
+
+describe('a post whose start keeps failing', () => {
+  test('is retried on later ticks, then ends in ERROR once the attempt budget is spent', async () => {
+    db.run(
+      `INSERT INTO social_posts (id, group_id, owner_id, integration_id, provider, state, publish_date, content, settings, media, attempts, created_at, updated_at)
+       VALUES ('p9', 'g', 'o', 'i1', 'pinterest', 'QUEUE', ${NOW - 60}, 'x', '{"boardId":"b"}', '[{"type":"image","url":"https://m.example.com/a.jpg"}]', 0, 0, 0)`,
+    );
+    const start = spyOn(PinterestProvider.prototype, 'postPending').mockRejectedValue(new TransientProviderError('media host down'));
+    try {
+      await socialEngineTick({}, { nowSeconds: NOW, maxAttempts: 3 });
+      expect(post('p9')).toMatchObject({ state: 'QUEUE', attempts: 1 });
+      for (let tick = 0; tick < 5; tick++) await socialEngineTick({}, { nowSeconds: NOW, maxAttempts: 3 });
+      expect(post('p9').state).toBe('ERROR');
+      expect(post('p9').error).toContain('media host down');
+      expect(start).toHaveBeenCalledTimes(4);
+    } finally {
+      start.mockRestore();
     }
   });
 });

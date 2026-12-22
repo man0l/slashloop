@@ -23,6 +23,22 @@ const ANALYTICS = 'https://youtubeanalytics.googleapis.com/v2/reports';
 const UPLOAD_THUMBNAIL = 'https://www.googleapis.com/upload/youtube/v3/thumbnails/set';
 
 const TITLE_MAX = 100;
+const DESCRIPTION_MAX_BYTES = 5000;
+
+/** YouTube rejects the whole upload when a title, description or tag contains
+ *  < or > ("x > 0" in a math caption), so swap in the full-width lookalikes. */
+function youtubeText(text: string): string {
+  return text.replace(/</g, '\uFF1C').replace(/>/g, '\uFF1E');
+}
+
+/** The description limit is 5000 UTF-8 bytes, not characters. */
+export function youtubeDescription(message: string): string {
+  const bytes = new TextEncoder().encode(youtubeText(message));
+  if (bytes.length <= DESCRIPTION_MAX_BYTES) return youtubeText(message);
+  let end = DESCRIPTION_MAX_BYTES;
+  while ((bytes[end] & 0xc0) === 0x80) end--; // never cut inside a character
+  return new TextDecoder().decode(bytes.subarray(0, end));
+}
 
 /** Reel Factory captions put the hook on line 1; hashtags/credits follow. */
 export function youtubeTitleFromCaption(message: string): string {
@@ -140,7 +156,7 @@ export class YouTubeProvider implements SocialProvider {
     const media = ctx.post.media[0];
     const videoSize = await fetchMediaSize(media.url);
 
-    const title = str(ctx.post.settings.title) || youtubeTitleFromCaption(ctx.post.message);
+    const title = youtubeText(str(ctx.post.settings.title) || youtubeTitleFromCaption(ctx.post.message));
     const session = await providerFetch(`${UPLOAD}?uploadType=resumable&part=snippet,status&notifySubscribers=true`, {
       method: 'POST',
       headers: {
@@ -152,8 +168,8 @@ export class YouTubeProvider implements SocialProvider {
       body: JSON.stringify({
         snippet: {
           title,
-          description: ctx.post.message.slice(0, 5000),
-          ...(Array.isArray(ctx.post.settings.tags) && ctx.post.settings.tags.length ? { tags: (ctx.post.settings.tags as string[]).slice(0, 15) } : {}),
+          description: youtubeDescription(ctx.post.message),
+          ...(Array.isArray(ctx.post.settings.tags) && ctx.post.settings.tags.length ? { tags: (ctx.post.settings.tags as string[]).slice(0, 15).map((t) => youtubeText(String(t))) } : {}),
         },
         status: {
           privacyStatus: str(ctx.post.settings.privacy) || 'public',
