@@ -112,7 +112,9 @@ export class TikTokProvider implements SocialProvider {
   }
 
   private async withUserInfo(token: { access_token: string; refresh_token?: string; expires_in?: number; open_id?: string }): Promise<AuthTokenDetails> {
-    const info = await providerFetch(`${API}/user/info/?fields=open_id,display_name,avatar_url,username`, {
+    // Only user.info.basic fields: `username` needs user.info.profile, which we
+    // don't request — asking for it fails the whole call (scope_not_authorized).
+    const info = await providerFetch(`${API}/user/info/?fields=open_id,display_name,avatar_url`, {
       headers: { Authorization: `Bearer ${token.access_token}` },
       classify: this.classify,
     }).then((r) => r.json() as Promise<Record<string, any>>);
@@ -125,8 +127,8 @@ export class TikTokProvider implements SocialProvider {
       // TikTok access tokens last ~24h; refresh well before.
       expiresIn: token.expires_in ?? 23 * 3600,
       internalId: openId,
-      name: user.display_name ?? user.username ?? 'TikTok account',
-      profile: user.username ?? openId,
+      name: user.display_name || 'TikTok account',
+      profile: user.display_name || openId,
       picture: user.avatar_url,
     };
   }
@@ -263,7 +265,8 @@ export class TikTokProvider implements SocialProvider {
     switch (status?.data?.status) {
       case 'PUBLISH_COMPLETE': {
         const publicId = status?.data?.publicaly_available_post_id?.[0];
-        const profile = ctx.integration.profile || ctx.integration.internalId;
+        // profile is a display name (may hold spaces), not the @handle.
+        const profile = encodeURIComponent(ctx.integration.profile || ctx.integration.internalId);
         return {
           status: 'completed',
           postId: publicId ? String(publicId) : publishId,
