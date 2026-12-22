@@ -8,7 +8,7 @@
 // PUBLISH_COMPLETE. Flow (photos): PULL_FROM_URL only — the platform fetches
 // the public image URLs itself, so photo media must be publicly reachable.
 
-import { BadBodyError, ReconnectError, RefreshTokenError } from '../errors.js';
+import { BadBodyError, isTransientError, ReconnectError, RefreshTokenError } from '../errors.js';
 import { assertPublicHttpUrl, extractMessage, fetchMediaRange, fetchMediaSize, providerFetch } from '../fetch.js';
 import type { AccountProfile, AuthTokenDetails, PendingCheck, PostDetails, PostResponse, ProviderId, ProviderPostContext, SocialConfig, SocialProvider } from '../types.js';
 
@@ -75,6 +75,10 @@ export class TikTokProvider implements SocialProvider {
       grant_type: 'authorization_code',
       code_verifier: verifier || code,
       redirect_uri: redirectUri,
+    }).catch((err: Error & { detail?: string }) => {
+      // The prefix is what connectFailureReason maps to `app_config`.
+      if (isTransientError(err)) throw err;
+      throw new BadBodyError(`code exchange: ${err.message}`, err.detail);
     });
     return this.withUserInfo(token);
   }
@@ -100,9 +104,10 @@ export class TikTokProvider implements SocialProvider {
     });
     const parsed = (await response.json()) as Record<string, any>;
     if (!parsed?.access_token) {
-      const message = parsed?.error || parsed?.message || 'TikTok token exchange failed';
+      // TikTok can answer 200 with { error, error_description, log_id }.
+      const message = [parsed?.error, parsed?.error_description].filter(Boolean).join(': ') || parsed?.message || 'TikTok token exchange failed';
       if (String(message).includes('invalid_access_token')) throw new RefreshTokenError();
-      throw new BadBodyError(String(message));
+      throw new BadBodyError(String(message), `HTTP ${response.status} ${JSON.stringify(parsed).slice(0, 500)}`);
     }
     return parsed as { access_token: string; refresh_token?: string; expires_in?: number; open_id?: string };
   }
@@ -112,7 +117,10 @@ export class TikTokProvider implements SocialProvider {
   }
 
   private async withUserInfo(token: { access_token: string; refresh_token?: string; expires_in?: number; open_id?: string }): Promise<AuthTokenDetails> {
-    const info = await providerFetch(`${API}/user/info/?fields=open_id,display_name,avatar_url,username`, {
+    // Only fields user.info.basic covers: `username` needs user.info.profile,
+    // and one unauthorized field makes TikTok reject the whole call (401
+    // scope_not_authorized), which failed every connect after a good exchange.
+    const info = await providerFetch(`${API}/user/info/?fields=open_id,display_name,avatar_url`, {
       headers: { Authorization: `Bearer ${token.access_token}` },
       classify: this.classify,
     }).then((r) => r.json() as Promise<Record<string, any>>);
@@ -125,8 +133,8 @@ export class TikTokProvider implements SocialProvider {
       // TikTok access tokens last ~24h; refresh well before.
       expiresIn: token.expires_in ?? 23 * 3600,
       internalId: openId,
-      name: user.display_name ?? user.username ?? 'TikTok account',
-      profile: user.username ?? openId,
+      name: user.display_name ?? 'TikTok account',
+      profile: openId,
       picture: user.avatar_url,
     };
   }
