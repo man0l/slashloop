@@ -37,8 +37,10 @@ export function socialConfigFromEnv(): SocialConfig {
       process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_STREAM_TOKEN
         ? { accountId: process.env.CLOUDFLARE_ACCOUNT_ID, token: process.env.CLOUDFLARE_STREAM_TOKEN }
         : undefined,
-    tiktok: process.env.SOCIAL_TIKTOK_CLIENT_ID
-      ? { clientId: process.env.SOCIAL_TIKTOK_CLIENT_ID, clientSecret: process.env.SOCIAL_TIKTOK_CLIENT_SECRET ?? '' }
+    // Trimmed: these are pasted by hand on the Worker, and a stray newline
+    // makes TikTok reject the pair as invalid_client.
+    tiktok: process.env.SOCIAL_TIKTOK_CLIENT_ID?.trim()
+      ? { clientId: process.env.SOCIAL_TIKTOK_CLIENT_ID.trim(), clientSecret: process.env.SOCIAL_TIKTOK_CLIENT_SECRET?.trim() ?? '' }
       : undefined,
     youtube: process.env.SOCIAL_GOOGLE_CLIENT_ID
       ? { clientId: process.env.SOCIAL_GOOGLE_CLIENT_ID, clientSecret: process.env.SOCIAL_GOOGLE_CLIENT_SECRET ?? '' }

@@ -72,6 +72,40 @@ describe('fetch guards', () => {
 
 describe('tiktok provider', () => {
   const provider = new TikTokProvider();
+  const cfg = { tiktok: { clientId: 'key', clientSecret: 'secret' } };
+
+  /** Answers like TikTok: user/info 401s if a field is outside user.info.basic. */
+  async function connect(tokenResponse: () => Response) {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v2/oauth/token/') return tokenResponse();
+      const basic = ['open_id', 'union_id', 'avatar_url', 'display_name'];
+      if (!url.searchParams.get('fields')!.split(',').every((f) => basic.includes(f))) {
+        return Response.json({ error: { code: 'scope_not_authorized', message: 'scope' } }, { status: 401 });
+      }
+      return Response.json({ data: { user: { open_id: 'a-b', display_name: 'Ann' } }, error: { code: 'ok' } });
+    }) as unknown as typeof fetch;
+    try {
+      return await provider.authenticate(cfg, 'code', 'https://x/cb', 'state');
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }
+
+  test('connect only reads profile fields the requested scopes cover', async () => {
+    const auth = await connect(() => Response.json({ access_token: 't', refresh_token: 'r', expires_in: 86400 }));
+    expect(auth).toMatchObject({ accessToken: 't', internalId: 'ab', name: 'Ann', profile: 'ab' });
+  });
+
+  test('a rejected client key/secret surfaces as app_config with TikTok\'s description', async () => {
+    const body = { error: 'invalid_client', error_description: 'Client key or secret is incorrect.' };
+    for (const status of [200, 401]) {
+      const err = await connect(() => Response.json(body, { status })).catch((e) => e);
+      expect(connectFailureReason(err)).toBe('app_config');
+      expect(err.detail).toContain('Client key or secret is incorrect.');
+    }
+  });
 
   test('chunkPlan: single chunk up to 64MB, 10MB chunks beyond', () => {
     expect(provider.chunkPlan(10 * 1024 * 1024)).toEqual({ chunkSize: 10 * 1024 * 1024, totalChunkCount: 1 });
