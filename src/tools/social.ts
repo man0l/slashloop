@@ -168,6 +168,8 @@ function presentGroup(group: CalendarGroup) {
       releaseUrl: p.releaseUrl,
       error: p.error,
       ...(p.trialReel ? { trialReel: true } : {}),
+      ...(p.deleted ? { deleted: true, deletedAt: iso(p.deletedAt ?? 0) } : {}),
+      ...(p.suggestion ? { suggestion: { url: p.suggestion.url, publishedAt: iso(p.suggestion.publishedAt), text: p.suggestion.text } } : {}),
       ...(p.metrics ? { metrics: { ...p.metrics, syncedAt: iso(p.metrics.syncedAt) } } : {}),
     })),
   };
