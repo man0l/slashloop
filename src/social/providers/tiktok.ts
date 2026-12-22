@@ -2,8 +2,8 @@
 // (open.tiktokapis.com), using Postiz's tiktok.provider.ts as a behavioral
 // cross-check only (AGPL — no code copied).
 //
-// Flow (video): /video/init/ returns publish_id + upload_url; the video bytes
-// are PUT to upload_url in chunks with Content-Range (5MB–64MB chunk rules);
+// Flow (video): /inbox/video/init/ (draft upload, video.upload scope)
+// returns publish_id + upload_url; the video bytes are PUT to upload_url in chunks with Content-Range (5MB–64MB chunk rules);
 // publishing completes asynchronously → poll /status/fetch/ until
 // PUBLISH_COMPLETE. Flow (photos): PULL_FROM_URL only — the platform fetches
 // the public image URLs itself, so photo media must be publicly reachable.
@@ -150,18 +150,13 @@ export class TikTokProvider implements SocialProvider {
       const videoSize = await fetchMediaSize(ctx.post.media[0].url);
       const { chunkSize, totalChunkCount } = this.chunkPlan(videoSize);
 
-      const init = await providerFetch(`${API}/post/publish/video/init/`, {
+      // The inbox endpoint is the draft one: /post/publish/video/init/ is Direct
+      // Post and needs video.publish. It takes no post_info, so the creator
+      // writes the caption and picks privacy in TikTok when finishing the draft.
+      const init = await providerFetch(`${API}/post/publish/inbox/video/init/`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${ctx.token}`, 'Content-Type': 'application/json; charset=UTF-8' },
         body: JSON.stringify({
-          post_info: {
-            title: ctx.post.message.slice(0, 2000),
-            privacy_level: str(ctx.post.settings.privacy_level) || 'PUBLIC_TO_EVERYONE',
-            disable_duet: !bool(ctx.post.settings.duet),
-            disable_comment: !bool(ctx.post.settings.comment),
-            disable_stitch: !bool(ctx.post.settings.stitch),
-            is_aigc: bool(ctx.post.settings.madeWithAi),
-          },
           source_info: { source: 'FILE_UPLOAD', video_size: videoSize, chunk_size: chunkSize, total_chunk_count: totalChunkCount },
         }),
         classify: this.classify,
@@ -185,18 +180,17 @@ export class TikTokProvider implements SocialProvider {
     }
 
     // Photos: PULL_FROM_URL only — no byte streaming path for photos.
-    // UPLOAD mode sends photo sets to the creator's inbox as drafts (Direct
+    // MEDIA_UPLOAD mode sends photo sets to the creator's inbox as drafts (Direct
     // Post stays off — see scopes above).
     const init = await providerFetch(`${API}/post/publish/content/init/`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${ctx.token}`, 'Content-Type': 'application/json; charset=UTF-8' },
       body: JSON.stringify({
-        post_mode: 'UPLOAD',
+        post_mode: 'MEDIA_UPLOAD',
         media_type: 'PHOTO',
         post_info: {
           title: str(ctx.post.settings.title) || ctx.post.message.slice(0, 90),
           description: ctx.post.message.slice(0, 2000),
-          privacy_level: str(ctx.post.settings.privacy_level) || 'PUBLIC_TO_EVERYONE',
         },
         source_info: {
           source: 'PULL_FROM_URL',
@@ -290,8 +284,4 @@ export class TikTokProvider implements SocialProvider {
 
 function str(value: unknown): string {
   return typeof value === 'string' ? value : '';
-}
-
-function bool(value: unknown): boolean {
-  return value === undefined ? true : Boolean(value);
 }
