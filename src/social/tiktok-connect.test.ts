@@ -27,6 +27,11 @@ function stubTikTok(user: Record<string, unknown>) {
 const cfg = { tiktok: { clientId: 'key', clientSecret: 'secret' } };
 
 describe('TikTok connect', () => {
+  it('always shows the consent page so another account can be picked', async () => {
+    const url = new URL(await new TikTokProvider().generateAuthUrl(cfg, 'https://x/cb', 'state'));
+    expect(url.searchParams.get('disable_auto_auth')).toBe('1');
+  });
+
   it('completes with only the scopes the app requests', async () => {
     const provider = new TikTokProvider();
     expect(provider.scopes).toEqual(['user.info.basic', 'video.upload']);
