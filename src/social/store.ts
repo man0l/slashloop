@@ -550,7 +550,7 @@ export async function unscheduleGroup(ownerId: string, groupId: string): Promise
       params: [groupId, ownerId],
     },
     {
-      sql: `UPDATE social_posts SET state = 'DRAFT', updated_at = ?3
+      sql: `UPDATE social_posts SET state = 'DRAFT', attempts = 0, updated_at = ?3
             WHERE group_id = ?1 AND owner_id = ?2 AND state IN ('QUEUE', 'ERROR')
               AND NOT EXISTS (SELECT 1 FROM social_posts p WHERE p.group_id = ?1 AND p.owner_id = ?2 AND p.state = 'PROCESSING')`,
       params: [groupId, ownerId, nowSeconds()],

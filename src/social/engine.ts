@@ -403,6 +403,9 @@ async function handleProviderError(
     await store.savePendingData(ctx.post.id, ctx.pendingData, ctx.post.attempts + 1);
     return { kind: 'deferred' };
   }
+  // Count it: the claim does not, so a start that never succeeds would
+  // otherwise go back to QUEUE on every tick forever.
+  await store.saveAttempts(ctx.post.id, ctx.post.attempts + 1);
   await store.releaseBackToQueue(ctx.post.id, (err as Error).message);
   return { kind: 'deferred' };
 }
