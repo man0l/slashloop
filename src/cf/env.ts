@@ -17,6 +17,7 @@ import { PrismaD1 } from '@prisma/adapter-d1';
 import { d1BindParam, setActiveClient, type AppPrismaClient, type RawExecutor } from '../store.js';
 import { recordD1Usage, recordBatchUsage } from '../lib/d1-usage.js';
 import { setR2Bindings } from '../lib/storage-bindings.js';
+import { setWorkerFetchers, type ServiceFetcher } from '../lib/worker-fetch.js';
 import { setSiteBinding } from '../lib/site-fetch.js';
 import { setAiBinding, type AiBinding } from '../social/ai-match.js';
 import { timedD1 } from './serialize-d1.js';
@@ -31,6 +32,9 @@ export interface Env {
   R2_MEDIA: R2Bucket;
   /** Shard directory: maps ownerId → shard id. Unused while SHARD_COUNT=1. */
   SHARD_DIRECTORY: KVNamespace;
+  /** Service binding to the reel-remotion Worker. Its workers.dev media URLs
+   *  answer 404 (error 1042) to a plain fetch from this account (src/lib/worker-fetch.ts). */
+  REEL_REMOTION?: ServiceFetcher;
   /** Workers AI ("ai" in wrangler.jsonc) — src/social/ai-match.ts. */
   AI?: AiBinding;
   /** All vars/secrets also arrive as strings here (see copyEnvToProcessEnv). */
@@ -135,6 +139,7 @@ async function initStore(env: Env): Promise<void> {
     await client.$connect();
     setActiveClient(client as unknown as AppPrismaClient, d1BindingRawExecutor(timed));
     setR2Bindings({ thumbs: env.R2_THUMBS, media: env.R2_MEDIA });
+    setWorkerFetchers({ 'reel-remotion': env.REEL_REMOTION });
     setShardDirectory(env.SHARD_DIRECTORY);
     setSiteBinding(env.SITE as { fetch: typeof fetch } | undefined);
     setAiBinding(env.AI);

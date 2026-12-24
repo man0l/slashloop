@@ -4,6 +4,7 @@
 // undici dispatcher (Workers fetch needs no SSRF guard for outbound calls to
 // public platform APIs) and minus Temporal heartbeat plumbing.
 
+import { mediaFetch } from '../lib/worker-fetch.js';
 import { BadBodyError, classifyHttpError, RefreshTokenError, ReconnectError, TransientProviderError } from './errors.js';
 
 const MAX_RETRIES = 3;
@@ -120,7 +121,7 @@ export function extractMessage(body: string): string | undefined {
  */
 export async function fetchMediaRange(url: string, start: number, end: number): Promise<Response> {
   assertPublicHttpUrl(url);
-  const response = await fetch(url, {
+  const response = await mediaFetch(url, {
     headers: { Range: `bytes=${start}-${end}`, 'accept-encoding': 'identity' },
   });
   if (response.status !== 206 || !response.body) {
@@ -161,7 +162,7 @@ export async function fetchMediaSize(url: string): Promise<number> {
 async function probeMedia(url: string, init: RequestInit): Promise<{ size?: number; status: number; outcome: string }> {
   let response: Response;
   try {
-    response = await fetch(url, { ...init, headers: { ...init.headers, 'accept-encoding': 'identity' }, signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS) });
+    response = await mediaFetch(url, { ...init, headers: { ...init.headers, 'accept-encoding': 'identity' }, signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS) });
   } catch (err) {
     return { status: 0, outcome: (err as Error).message };
   }
