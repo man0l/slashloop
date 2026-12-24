@@ -31,6 +31,14 @@
   // slashloop.dev/* zone routes, so pushToSite (src/cf/tools-lookup.ts) reaches the site Worker
   // through this binding instead.
   "services": [{ "binding": "SITE", "service": "slashloop-site" }],
+  // ── Service bindings ────────────────────────────────────────────────────
+  // Scheduled-post media rendered by reel-remotion lives on its workers.dev
+  // URL. A plain fetch() from this Worker to another Worker on the same
+  // account answers `404 error code: 1042` (SLA-1982), so those URLs are read
+  // through this binding (src/lib/worker-fetch.ts).
+  "services": [
+    { "binding": "REEL_REMOTION", "service": "reel-remotion" }
+  ],
   "kv_namespaces": [
     {
       "binding": "SHARD_DIRECTORY",

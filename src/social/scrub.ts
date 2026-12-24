@@ -19,6 +19,7 @@
 // request. Workers-only (photon WASM + the R2 binding).
 
 import { putObject, thumbBucket, publicUrl } from '../lib/storage.js';
+import { mediaFetch } from '../lib/worker-fetch.js';
 import type { MediaContent } from './types.js';
 
 export interface ScrubConfig {
@@ -48,7 +49,7 @@ export async function scrubImageBytes(bytes: Uint8Array): Promise<Uint8Array> {
 
 /** Fetch → scrub → store under a fresh social/ key. Returns the new public URL. */
 export async function scrubImageToR2(url: string): Promise<string> {
-  const response = await fetch(url);
+  const response = await mediaFetch(url);
   if (!response.ok) throw new Error(`Could not read the image for re-encode (${response.status})`);
   const bytes = new Uint8Array(await response.arrayBuffer());
   const scrubbed = await scrubImageBytes(bytes);
@@ -74,7 +75,7 @@ async function streamApi(cfg: ScrubConfig, path: string, init: RequestInit = {})
 /** Push the video bytes to Stream (direct single-request upload; composer
  *  caps videos at 95MB, well inside the direct limit). Returns the uid. */
 export async function streamUpload(cfg: ScrubConfig, url: string): Promise<string> {
-  const source = await fetch(url);
+  const source = await mediaFetch(url);
   if (!source.ok || !source.body) throw new Error(`Could not read the video for re-encode (${source.status})`);
   const body = await streamApi(cfg, '', {
     method: 'POST',

@@ -12,6 +12,7 @@
 
 import { BadBodyError, isTransientError, PostGoneError } from '../errors.js';
 import { assertPublicHttpUrl, fetchMediaRange, fetchMediaSize, providerFetch } from '../fetch.js';
+import { mediaFetch } from '../../lib/worker-fetch.js';
 import { num as count } from '../metrics-util.js';
 import type { AccountProfile, AuthTokenDetails, MetricsContext, PendingCheck, PostDetails, PostMetrics, PostResponse, PostRetention, ProviderId, ProviderPostContext, RecentPost, RecentPostsContext, SocialConfig, SocialProvider, ThumbnailContext } from '../types.js';
 
@@ -403,7 +404,7 @@ export class YouTubeProvider implements SocialProvider {
    *  Custom thumbnails need a verified channel and a JPEG/PNG up to 2MB. */
   async setThumbnail(ctx: ThumbnailContext): Promise<void> {
     assertPublicHttpUrl(ctx.thumbnailUrl, 'thumbnail');
-    const thumb = await fetch(ctx.thumbnailUrl);
+    const thumb = await mediaFetch(ctx.thumbnailUrl);
     if (!thumb.ok) throw new BadBodyError(`Could not download the thumbnail image (${thumb.status})`);
     const bytes = await thumb.arrayBuffer();
     if (bytes.byteLength === 0 || bytes.byteLength > YouTubeProvider.MAX_THUMBNAIL_BYTES) {
