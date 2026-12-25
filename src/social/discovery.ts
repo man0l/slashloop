@@ -6,6 +6,8 @@
 //
 //   1. resolves the account's pending MANUAL rows first (resolveManual), so a
 //      post the user planned in Slashloop lands on its own row, not a twin;
+//      and the account's drafts (TikTok: uploads land in the creator's inbox,
+//      who posts them in the app) take the id of the video posted from them;
 //   2. imports every other post no row holds as a PUBLISHED row of its own
 //      group (settings.discovered = true), first metrics sync due now;
 //   3. files an "is this your post?" suggestion on every MANUAL row still
@@ -26,9 +28,9 @@ import { createRegistry, getProvider } from './registry.js';
 import * as store from './store.js';
 import { isSubrequestLimit } from './errors.js';
 import { METRICS_WINDOW, withFreshToken } from './metrics.js';
-import { LOOKUP_WINDOW, MATCH_BEFORE, resolveManual } from './manual-lookup.js';
+import { LOOKUP_WINDOW, MATCH_BEFORE, matchRecentPost, resolveManual } from './manual-lookup.js';
 import { refreshSuggestions } from './suggestions.js';
-import type { SocialConfig } from './types.js';
+import type { RecentPost, SocialConfig, SocialIntegrationRow } from './types.js';
 
 const MINUTE = 60;
 
@@ -74,6 +76,8 @@ export async function socialDiscoveryTick(cfg: SocialConfig, options: DiscoveryO
         if (await resolveManual(post, recent, ids, now, pending)) report.matched++;
       }
 
+      if (provider.draftReleaseUrl) report.matched += await resolveDrafts(integration, provider.draftReleaseUrl, recent, ids, now);
+
       const since = integration.discovery_cursor ?? now - LOOKUP_WINDOW;
       const until = now - DISCOVERY_GRACE;
       const fresh = recent.filter((p) => p.publishedAt > since && p.publishedAt <= until && !ids.held.has(p.id) && !ids.discovered.has(p.id));
@@ -108,4 +112,30 @@ export async function socialDiscoveryTick(cfg: SocialConfig, options: DiscoveryO
     }
   }
   return report;
+}
+
+/** Give each draft row the video the creator posted from it: one published
+ *  after the draft landed whose caption matches, else the only free one posted
+ *  soon after that no other draft could claim (matchRecentPost). */
+async function resolveDrafts(integration: SocialIntegrationRow, draftUrl: string, recent: RecentPost[], ids: store.HeldReleaseIds, now: number): Promise<number> {
+  const drafts = await store.pendingDraftPosts(integration.id, draftUrl, now - LOOKUP_WINDOW);
+  const want = (d: (typeof drafts)[number]) => ({ releaseUrl: null, publishDate: d.published_at ?? d.publish_date, caption: d.content ?? '' });
+  let matched = 0;
+  for (const draft of drafts) {
+    const sentAt = draft.published_at ?? draft.publish_date;
+    const taken = new Set([...ids.held, ...ids.discovered.keys()]);
+    const hit = matchRecentPost(
+      integration.provider,
+      recent.filter((p) => p.publishedAt >= sentAt - DISCOVERY_GRACE),
+      want(draft),
+      taken,
+      drafts.filter((d) => d.id !== draft.id && d.release_url === draftUrl).map(want),
+    );
+    if (!hit) continue;
+    await store.markDraftFound(draft.id, draftUrl, hit.id, hit.permalink, hit.publishedAt, now);
+    ids.held.add(hit.id);
+    draft.release_url = hit.permalink;
+    matched++;
+  }
+  return matched;
 }

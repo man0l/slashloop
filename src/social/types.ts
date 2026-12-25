@@ -114,6 +114,9 @@ export interface SocialProvider {
   /** The account's latest posts, newest first — how a post the user made by
    *  hand is found (manual-lookup.ts). Absent = no lookup on this platform. */
   recentPosts?(ctx: RecentPostsContext): Promise<RecentPost[]>;
+  /** release_url of a post that went out as a draft (TikTok inbox): the row
+   *  holds the upload's id until discovery.ts finds the video posted from it. */
+  draftReleaseUrl?: string;
   /** The account's current handle/name/avatar (the platform's /me) — how a
    *  rename reaches the stored row between token refreshes (profile-sync.ts). */
   fetchProfile?(cfg: SocialConfig, token: string): Promise<AccountProfile>;

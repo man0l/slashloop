@@ -751,7 +751,9 @@ export async function manualPostsDueForLookup(providers: string[], limit: number
 /** Platform ids already held by the account's rows — never matched twice.
  *  `discovered` maps the ids held by rows discovery.ts imported to their row
  *  id: a MANUAL row that matches one adopts it (adoptDiscovered) instead. */
-export async function takenReleaseIds(integrationId: string, releaseIds: string[]): Promise<{ held: Set<string>; discovered: Map<string, string> }> {
+export type HeldReleaseIds = { held: Set<string>; discovered: Map<string, string> };
+
+export async function takenReleaseIds(integrationId: string, releaseIds: string[]): Promise<HeldReleaseIds> {
   const held = new Set<string>();
   const discovered = new Map<string, string>();
   if (!releaseIds.length) return { held, discovered };
@@ -858,6 +860,34 @@ export async function pendingManualPosts(integrationId: string, from: number, to
       },
     ]),
   );
+}
+
+/** The account's posts sent as drafts (release_url = `draftUrl`) since `from`:
+ *  the creator posts them in the platform's app, so the real id is not known yet. */
+export async function pendingDraftPosts(integrationId: string, draftUrl: string, from: number): Promise<SocialPostRow[]> {
+  return rows<SocialPostRow>(
+    await rawBatch([
+      {
+        sql: `SELECT * FROM social_posts
+              WHERE integration_id = ?1 AND state = 'PUBLISHED' AND release_url = ?2 AND COALESCE(published_at, publish_date) >= ?3
+              ORDER BY COALESCE(published_at, publish_date) ASC`,
+        params: [integrationId, draftUrl, from],
+      },
+    ]),
+  );
+}
+
+/** The video posted from a draft was found: the row takes its id, permalink
+ *  and publish time, and its first metrics sync is due right away. */
+export async function markDraftFound(id: string, draftUrl: string, releaseId: string, releaseUrl: string, publishedAt: number, now = nowSeconds()): Promise<void> {
+  await rawBatch([
+    {
+      sql: `UPDATE social_posts SET release_id = ?3, release_url = ?4, published_at = ?5, metrics_next_at = ?6, metrics_error = NULL, updated_at = ?6
+            WHERE id = ?1 AND state = 'PUBLISHED' AND release_url = ?2
+              AND NOT EXISTS (SELECT 1 FROM social_posts p WHERE p.integration_id = social_posts.integration_id AND p.release_id = ?3)`,
+      params: [id, draftUrl, releaseId, releaseUrl, publishedAt, now],
+    },
+  ]);
 }
 
 export interface DiscoveredPost {

@@ -34,7 +34,7 @@ describe('TikTok connect', () => {
 
   it('completes with only the scopes the app requests', async () => {
     const provider = new TikTokProvider();
-    expect(provider.scopes).toEqual(['user.info.basic', 'video.upload']);
+    expect(provider.scopes).toEqual(['user.info.basic', 'video.upload', 'video.list']);
     stubTikTok({ open_id: 'open-1', display_name: 'Demo User', avatar_url: 'https://x/a.jpg' });
     const auth = await provider.authenticate(cfg, 'code', 'https://x/cb', 'state');
     expect(auth).toMatchObject({ internalId: 'open1', name: 'Demo User', profile: 'Demo User', picture: 'https://x/a.jpg' });

@@ -8,18 +8,44 @@
 // PUBLISH_COMPLETE. Flow (photos): PULL_FROM_URL only — the platform fetches
 // the public image URLs itself, so photo media must be publicly reachable.
 
-import { BadBodyError, ReconnectError, RefreshTokenError } from '../errors.js';
+import { BadBodyError, PostGoneError, ReconnectError, RefreshTokenError } from '../errors.js';
 import { assertPublicHttpUrl, extractMessage, fetchMediaRange, fetchMediaSize, providerFetch } from '../fetch.js';
-import type { AccountProfile, AuthTokenDetails, PendingCheck, PostDetails, PostResponse, ProviderId, ProviderPostContext, SocialConfig, SocialProvider } from '../types.js';
+import { num } from '../metrics-util.js';
+import type {
+  AccountProfile,
+  AuthTokenDetails,
+  MetricsContext,
+  PendingCheck,
+  PostDetails,
+  PostMetrics,
+  PostResponse,
+  ProviderId,
+  ProviderPostContext,
+  RecentPost,
+  RecentPostsContext,
+  SocialConfig,
+  SocialProvider,
+} from '../types.js';
 
 const API = 'https://open.tiktokapis.com/v2';
+/** Where a finished draft upload points: the creator's TikTok inbox. */
+export const TIKTOK_DRAFT_URL = 'https://www.tiktok.com/messages';
+/** /video/list/ page size (TikTok's maximum) and pages read per listing. */
+const LIST_PAGE = 20;
+const LIST_PAGES = 2;
 
 export class TikTokProvider implements SocialProvider {
   identifier: ProviderId = 'tiktok';
   name = 'TikTok';
   // Drafts-only: uploads land in the creator's TikTok inbox for review —
   // Direct Post is deliberately off (no video.publish scope requested).
-  scopes = ['user.info.basic', 'video.upload'];
+  // video.list reads the account's public videos and their counters
+  // (recentPosts, fetchMetrics). An account connected before it was requested
+  // keeps publishing; its stats start once it is reconnected.
+  scopes = ['user.info.basic', 'video.upload', 'video.list'];
+  /** A draft row carries this release_url (and the upload's publish id) until
+   *  discovery.ts finds the video the creator posted from it. */
+  draftReleaseUrl = TIKTOK_DRAFT_URL;
 
   /** Chunk rules: TikTok accepts a single chunk up to 64MB; bigger files go
    *  out as 10MB chunks with the remainder riding in the final PUT. */
@@ -134,6 +160,56 @@ export class TikTokProvider implements SocialProvider {
       profile: user.display_name || openId,
       picture: user.avatar_url,
     };
+  }
+
+  private async videos(path: string, token: string, fields: string, body: Record<string, unknown>): Promise<Record<string, any>> {
+    const res = await providerFetch(`${API}${path}?fields=${fields}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json; charset=UTF-8' },
+      body: JSON.stringify(body),
+      classify: this.classify,
+    }).catch((err) => {
+      if (err instanceof BadBodyError && /scope_not_authorized|scope_permission_missed/.test(err.detail ?? '')) {
+        throw new BadBodyError('TikTok stats need the video.list permission — reconnect this account to grant it', err.detail);
+      }
+      throw err;
+    });
+    return ((await res.json()) as Record<string, any>)?.data ?? {};
+  }
+
+  /** The account's latest public videos (video.list scope), newest first. */
+  async recentPosts(ctx: RecentPostsContext): Promise<RecentPost[]> {
+    const posts: RecentPost[] = [];
+    let cursor: unknown;
+    for (let page = 0; page < LIST_PAGES; page++) {
+      const data = await this.videos('/video/list/', ctx.token, 'id,title,video_description,create_time,share_url', {
+        max_count: LIST_PAGE,
+        ...(cursor !== undefined ? { cursor } : {}),
+      });
+      for (const v of (data.videos ?? []) as Array<Record<string, any>>) {
+        const at = num(v?.create_time);
+        if (!v?.id || at === undefined) continue;
+        const id = String(v.id);
+        posts.push({ id, permalink: v.share_url || `https://www.tiktok.com/@/video/${id}`, publishedAt: at, text: v.video_description || v.title || '' });
+      }
+      if (!data.has_more || data.cursor === undefined) break;
+      cursor = data.cursor;
+    }
+    return posts;
+  }
+
+  /** Lifetime counters of one video (video.list scope). */
+  async fetchMetrics(ctx: MetricsContext): Promise<PostMetrics> {
+    // Still a draft in the creator's inbox (release_id is the upload's publish
+    // id): there is no video to count until discovery.ts links the posted one.
+    if (!/^\d+$/.test(ctx.releaseId)) return {};
+    const data = await this.videos('/video/query/', ctx.token, 'id,view_count,like_count,comment_count,share_count', {
+      filters: { video_ids: [ctx.releaseId] },
+    });
+    const video = ((data.videos ?? []) as Array<Record<string, any>>).find((v) => String(v?.id) === ctx.releaseId);
+    // The owner's token is answered for every video of the account, so none = deleted.
+    if (!video) throw new PostGoneError('TikTok returned no video for this id (deleted?)');
+    return { views: num(video.view_count), likes: num(video.like_count), comments: num(video.comment_count), shares: num(video.share_count) };
   }
 
   checkValidity(post: PostDetails): string | true {
@@ -273,7 +349,7 @@ export class TikTokProvider implements SocialProvider {
       case 'SEND_TO_USER_INBOX':
         // Drafts mode: uploads land in the creator's TikTok inbox for review
         // — this is the expected terminal state, surfaced as completed.
-        return { status: 'completed', postId: publishId, releaseUrl: 'https://www.tiktok.com/messages' };
+        return { status: 'completed', postId: publishId, releaseUrl: TIKTOK_DRAFT_URL };
       case 'FAILED':
         throw new BadBodyError(status?.data?.message || 'TikTok refused to publish the post');
       default:
