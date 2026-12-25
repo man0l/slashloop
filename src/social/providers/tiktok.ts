@@ -63,8 +63,13 @@ export class TikTokProvider implements SocialProvider {
     return { chunkSize: TikTokProvider.CHUNK_SIZE, totalChunkCount: Math.floor(videoSize / TikTokProvider.CHUNK_SIZE) };
   }
 
+  /** TikTok's reply when the refresh token is expired, revoked, or already rotated. */
+  private static isDeadGrant(text: string): boolean {
+    return text.includes('invalid_grant') || text.includes('invalid_refresh_token') || text.includes('refresh_token_expired');
+  }
+
   classify = (body: string, _status: number): 'refresh-token' | 'reconnect' | 'bad-body' | 'retry' | undefined => {
-    if (body.includes('access_token_invalid')) return 'refresh-token';
+    if (body.includes('access_token_invalid') || TikTokProvider.isDeadGrant(body)) return 'refresh-token';
     if (body.includes('reached_active_user_cap')) return 'reconnect';
     if (body.includes('rate_limit_exceeded')) return 'retry';
     if (
@@ -137,7 +142,7 @@ export class TikTokProvider implements SocialProvider {
     const parsed = (await response.json()) as Record<string, any>;
     if (!parsed?.access_token) {
       const message = parsed?.error || parsed?.message || 'TikTok token exchange failed';
-      if (String(message).includes('invalid_access_token')) throw new RefreshTokenError();
+      if (String(message).includes('invalid_access_token') || TikTokProvider.isDeadGrant(String(message))) throw new RefreshTokenError();
       throw new BadBodyError(String(message));
     }
     return parsed as { access_token: string; refresh_token?: string; expires_in?: number; open_id?: string };
