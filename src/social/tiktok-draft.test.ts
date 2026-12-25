@@ -1,10 +1,19 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 
 import { TikTokProvider } from './providers/tiktok.js';
 
 const realFetch = globalThis.fetch;
+const ENV_KEYS = ['R2_THUMB_PUBLIC_BASE', 'R2_PUBLIC_BASE'] as const;
+const realEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+beforeEach(() => {
+  for (const k of ENV_KEYS) delete process.env[k];
+});
 afterEach(() => {
   globalThis.fetch = realFetch;
+  for (const k of ENV_KEYS) {
+    if (realEnv[k] === undefined) delete process.env[k];
+    else process.env[k] = realEnv[k];
+  }
 });
 
 /** TikTok with only video.upload granted: Direct Post calls are refused. */
@@ -51,5 +60,28 @@ describe('TikTok drafts', () => {
     expect(calls[0].path).toBe('/v2/post/publish/content/init/');
     expect(calls[0].body).toMatchObject({ post_mode: 'MEDIA_UPLOAD', media_type: 'PHOTO' });
     expect(calls[0].body.post_info).toEqual({ title: 'Caption', description: 'Caption' });
+  });
+
+  it('passes photos already on the public base straight to TikTok', async () => {
+    process.env.R2_THUMB_PUBLIC_BASE = 'https://media.example.dev/';
+    const calls = stubTikTok();
+    await new TikTokProvider().postPending(ctx([{ type: 'image', url: 'https://media.example.dev/social/1-a.jpg' }]));
+    expect(calls[0].body.source_info.photo_images).toEqual(['https://media.example.dev/social/1-a.jpg']);
+  });
+
+  it('refuses a photo on another host that cannot be copied to the public base', async () => {
+    process.env.R2_THUMB_PUBLIC_BASE = 'https://media.example.dev';
+    const calls = stubTikTok();
+    globalThis.fetch = (async () => new Response('gone', { status: 404 })) as unknown as typeof fetch;
+    await expect(new TikTokProvider().postPending(ctx([{ type: 'image', url: 'https://pub-old.r2.dev/social/1-a.jpg' }]))).rejects.toThrow(
+      'Could not copy a photo to the media host',
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it('leaves photo URLs alone when no public base is configured', async () => {
+    const calls = stubTikTok();
+    await new TikTokProvider().postPending(ctx([{ type: 'image', url: 'https://cdn.example/a.jpg' }]));
+    expect(calls[0].body.source_info.photo_images).toEqual(['https://cdn.example/a.jpg']);
   });
 });

@@ -6,13 +6,33 @@
 // returns publish_id + upload_url; the video bytes are PUT to upload_url in chunks with Content-Range (5MB–64MB chunk rules);
 // publishing completes asynchronously → poll /status/fetch/ until
 // PUBLISH_COMPLETE. Flow (photos): PULL_FROM_URL only — the platform fetches
-// the public image URLs itself, so photo media must be publicly reachable.
+// the public image URLs itself, and only from a domain or URL prefix verified
+// in the developer app (URL properties). verifiedPhotoUrl() moves every photo
+// onto that host first.
 
 import { BadBodyError, ReconnectError, RefreshTokenError } from '../errors.js';
 import { assertPublicHttpUrl, extractMessage, fetchMediaRange, fetchMediaSize, providerFetch } from '../fetch.js';
+import { mediaFetch } from '../../lib/worker-fetch.js';
+import { UploadError, storeSocialMediaFromUrl } from '../media-upload.js';
 import type { AccountProfile, AuthTokenDetails, PendingCheck, PostDetails, PostResponse, ProviderId, ProviderPostContext, SocialConfig, SocialProvider } from '../types.js';
 
 const API = 'https://open.tiktokapis.com/v2';
+
+/** A photo URL TikTok will accept for PULL_FROM_URL: one on the thumbs
+ *  bucket's public base, which must be a host under the domain verified in
+ *  the TikTok developer app. Anything else (a render host, or the r2.dev URL
+ *  stored on posts made before the base moved) is copied into the bucket. */
+export async function verifiedPhotoUrl(url: string): Promise<string> {
+  assertPublicHttpUrl(url, 'photo');
+  const base = (process.env.R2_THUMB_PUBLIC_BASE || process.env.R2_PUBLIC_BASE || '').replace(/\/$/, '');
+  if (!base || url.startsWith(`${base}/`)) return url;
+  try {
+    return (await storeSocialMediaFromUrl(url, mediaFetch as typeof fetch)).url;
+  } catch (err) {
+    if (err instanceof UploadError) throw new BadBodyError(`Could not copy a photo to the media host: ${err.message}`, url);
+    throw err;
+  }
+}
 
 export class TikTokProvider implements SocialProvider {
   identifier: ProviderId = 'tiktok';
@@ -180,6 +200,8 @@ export class TikTokProvider implements SocialProvider {
     }
 
     // Photos: PULL_FROM_URL only — no byte streaming path for photos.
+    const photoImages: string[] = [];
+    for (const m of ctx.post.media) photoImages.push(await verifiedPhotoUrl(m.url));
     // MEDIA_UPLOAD mode sends photo sets to the creator's inbox as drafts (Direct
     // Post stays off — see scopes above).
     const init = await providerFetch(`${API}/post/publish/content/init/`, {
@@ -195,7 +217,7 @@ export class TikTokProvider implements SocialProvider {
         source_info: {
           source: 'PULL_FROM_URL',
           photo_cover_index: 0,
-          photo_images: ctx.post.media.map((m) => assertPublicHttpUrl(m.url, 'photo')),
+          photo_images: photoImages,
         },
       }),
       classify: this.classify,
