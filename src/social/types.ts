@@ -117,6 +117,9 @@ export interface SocialProvider {
   /** The account's current handle/name/avatar (the platform's /me) — how a
    *  rename reaches the stored row between token refreshes (profile-sync.ts). */
   fetchProfile?(cfg: SocialConfig, token: string): Promise<AccountProfile>;
+  /** The public post id behind a draft the user has since posted from the
+   *  platform's app (TikTok inbox uploads), or null while it is not public. */
+  publishedDraftId?(token: string, publishId: string): Promise<string | null>;
 }
 
 export interface RecentPostsContext {
@@ -180,7 +183,11 @@ export interface MetricsContext {
 }
 
 export interface SocialConfig {
-  tiktok?: { clientId: string; clientSecret: string };
+  /** `sandbox` = the review build's credentials (see tiktokSandbox): the
+   *  connect also asks for video.list. */
+  tiktok?: { clientId: string; clientSecret: string; sandbox?: boolean };
+  /** TikTok Sandbox app: refreshes the accounts connected through it. */
+  tiktokSandbox?: { clientId: string; clientSecret: string };
   youtube?: { clientId: string; clientSecret: string };
   instagram?: { clientId: string; clientSecret: string; graphVersion?: string };
   threads?: { clientId: string; clientSecret: string };

@@ -10,13 +10,24 @@
 // in the developer app (URL properties). verifiedPhotoUrl() moves every photo
 // onto that host first.
 
-import { BadBodyError, ReconnectError, RefreshTokenError } from '../errors.js';
+import { BadBodyError, MetricsUnavailableError, PostGoneError, ReconnectError, RefreshTokenError } from '../errors.js';
 import { assertPublicHttpUrl, extractMessage, fetchMediaRange, fetchMediaSize, providerFetch } from '../fetch.js';
 import { mediaFetch } from '../../lib/worker-fetch.js';
 import { UploadError, storeSocialMediaFromUrl } from '../media-upload.js';
-import type { AccountProfile, AuthTokenDetails, PendingCheck, PostDetails, PostResponse, ProviderId, ProviderPostContext, SocialConfig, SocialProvider } from '../types.js';
+import { num } from '../metrics-util.js';
+import type { AccountProfile, AuthTokenDetails, MetricsContext, PendingCheck, PostDetails, PostMetrics, PostResponse, ProviderId, ProviderPostContext, RecentPost, RecentPostsContext, SocialConfig, SocialProvider } from '../types.js';
 
 const API = 'https://open.tiktokapis.com/v2';
+
+/** Marks the stored refresh token of an account connected through the Sandbox
+ *  app: TikTok only refreshes a token with the client that issued it. */
+const SANDBOX_PREFIX = 'sandbox:';
+
+/** The id is an int64 — JSON.parse would round it, so it is read off the raw
+ *  text. The misspelling is TikTok's. */
+export function publicPostId(body: string): string | null {
+  return /"publicaly_available_post_id"\s*:\s*\[\s*"?(\d+)/.exec(body)?.[1] ?? null;
+}
 
 /** A photo URL TikTok will accept for PULL_FROM_URL: one on the thumbs
  *  bucket's public base, which must be a host under the domain verified in
@@ -72,12 +83,15 @@ export class TikTokProvider implements SocialProvider {
   async generateAuthUrl(cfg: SocialConfig, redirectUri: string, state: string): Promise<string> {
     const key = cfg.tiktok?.clientId;
     if (!key) throw new BadBodyError('TikTok app is not configured');
+    // video.list (post stats) is only grantable on the Sandbox app until TikTok
+    // approves it; the live app must not ask for it before that.
+    const scopes = cfg.tiktok?.sandbox ? [...this.scopes, 'video.list'] : this.scopes;
     const params = new URLSearchParams({
       client_key: key,
       redirect_uri: redirectUri,
       state,
       response_type: 'code',
-      scope: this.scopes.join(','),
+      scope: scopes.join(','),
       // TikTok's web flow uses `state` as the code_verifier at exchange time
       // (no S256 challenge) — mirror of the behavior proven against the live
       // API; the token exchange below always sends code_verifier=state.
@@ -99,11 +113,17 @@ export class TikTokProvider implements SocialProvider {
       code_verifier: verifier || code,
       redirect_uri: redirectUri,
     });
+    if (cfg.tiktok?.sandbox && token.refresh_token) token.refresh_token = SANDBOX_PREFIX + token.refresh_token;
     return this.withUserInfo(token);
   }
 
   async refreshToken(cfg: SocialConfig, refreshToken: string): Promise<AuthTokenDetails> {
-    const token = await this.tokenRequest(cfg, { grant_type: 'refresh_token', refresh_token: refreshToken });
+    const sandbox = refreshToken.startsWith(SANDBOX_PREFIX);
+    const token = await this.tokenRequest(sandbox ? { tiktok: cfg.tiktokSandbox } : cfg, {
+      grant_type: 'refresh_token',
+      refresh_token: sandbox ? refreshToken.slice(SANDBOX_PREFIX.length) : refreshToken,
+    });
+    if (sandbox && token.refresh_token) token.refresh_token = SANDBOX_PREFIX + token.refresh_token;
     return this.withUserInfo(token);
   }
 
@@ -132,6 +152,55 @@ export class TikTokProvider implements SocialProvider {
 
   async fetchProfile(_cfg: SocialConfig, token: string): Promise<AccountProfile> {
     return this.withUserInfo({ access_token: token });
+  }
+
+  /** One video.list-scoped read. Accounts connected without the scope get
+   *  MetricsUnavailableError: nothing is wrong with their credentials. */
+  private async videos(token: string, path: 'list' | 'query', fields: string, body: unknown): Promise<Array<Record<string, any>>> {
+    try {
+      const res = await providerFetch(`${API}/video/${path}/?fields=${fields}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        classify: this.classify,
+      }).then((r) => r.json() as Promise<Record<string, any>>);
+      return res?.data?.videos ?? [];
+    } catch (err) {
+      if (err instanceof BadBodyError && /scope_not_authorized|scope_permission_missed/.test(`${err.message} ${err.detail ?? ''}`)) {
+        throw new MetricsUnavailableError('TikTok stats need the video.list permission — reconnect the account to grant it');
+      }
+      throw err;
+    }
+  }
+
+  /** The account's latest 20 public videos (video.list). */
+  async recentPosts(ctx: RecentPostsContext): Promise<RecentPost[]> {
+    const videos = await this.videos(ctx.token, 'list', 'id,create_time,share_url,video_description,title', { max_count: 20 });
+    return videos.flatMap((v) => {
+      const publishedAt = num(v.create_time);
+      if (!v.id || publishedAt === undefined) return [];
+      const text = String(v.video_description || v.title || '');
+      return [{ id: String(v.id), permalink: String(v.share_url ?? '').split('?')[0], publishedAt, text }];
+    });
+  }
+
+  /** Lifetime counters of one public video (video.list). */
+  async fetchMetrics(ctx: MetricsContext): Promise<PostMetrics> {
+    // Inbox uploads keep their publish_id until discovery finds the posted video.
+    if (!/^\d+$/.test(ctx.releaseId)) throw new MetricsUnavailableError('Draft not posted on TikTok yet');
+    const [video] = await this.videos(ctx.token, 'query', 'id,view_count,like_count,comment_count,share_count', { filters: { video_ids: [ctx.releaseId] } });
+    if (!video) throw new PostGoneError('TikTok returned no public video for this post (deleted or private?)');
+    return { views: num(video.view_count), likes: num(video.like_count), comments: num(video.comment_count), shares: num(video.share_count) };
+  }
+
+  async publishedDraftId(token: string, publishId: string): Promise<string | null> {
+    const res = await providerFetch(`${API}/post/publish/status/fetch/`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json; charset=UTF-8' },
+      body: JSON.stringify({ publish_id: publishId }),
+      classify: this.classify,
+    });
+    return publicPostId(await res.text());
   }
 
   private async withUserInfo(token: { access_token: string; refresh_token?: string; expires_in?: number; open_id?: string }): Promise<AuthTokenDetails> {
@@ -273,7 +342,10 @@ export class TikTokProvider implements SocialProvider {
       body: JSON.stringify({ publish_id: publishId }),
       classify: this.classify,
     })
-      .then((r) => r.json() as Promise<Record<string, any>>)
+      .then(async (r) => {
+        const text = await r.text();
+        return { ...JSON.parse(text), publicId: publicPostId(text) } as Record<string, any>;
+      })
       .catch((err) => {
         // Transient poll errors must NOT fail the post — it may already be
         // live; keep pending so the engine checks again next tick.
@@ -283,7 +355,7 @@ export class TikTokProvider implements SocialProvider {
 
     switch (status?.data?.status) {
       case 'PUBLISH_COMPLETE': {
-        const publicId = status?.data?.publicaly_available_post_id?.[0];
+        const publicId = status.publicId;
         // profile is a display name (may hold spaces), not the @handle.
         const profile = encodeURIComponent(ctx.integration.profile || ctx.integration.internalId);
         return {

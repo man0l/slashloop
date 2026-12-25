@@ -924,6 +924,36 @@ export async function recheckUnlisted(integrationId: string, listedIds: string[]
   ]);
 }
 
+/** PUBLISHED rows still holding a draft's publish id (never all digits) instead of a post id. */
+export async function unpostedDrafts(integrationId: string, since: number, limit: number): Promise<SocialPostRow[]> {
+  return rows<SocialPostRow>(
+    await rawBatch([
+      {
+        sql: `SELECT * FROM social_posts
+              WHERE integration_id = ?1 AND state = 'PUBLISHED' AND release_id GLOB '*[^0-9]*' AND published_at >= ?2
+              ORDER BY published_at DESC LIMIT ?3`,
+        params: [integrationId, since, limit],
+      },
+    ]),
+  );
+}
+
+/** The draft was posted: its row takes the post's id, link and time, and
+ *  replaces the row discovery may have imported for it meanwhile. */
+export async function linkDraft(id: string, integrationId: string, post: { id: string; permalink: string; publishedAt: number }, now = nowSeconds()): Promise<void> {
+  await rawBatch([
+    {
+      sql: "DELETE FROM social_posts WHERE integration_id = ?1 AND release_id = ?2 AND json_extract(settings, '$.discovered') = 1",
+      params: [integrationId, post.id],
+    },
+    {
+      sql: `UPDATE social_posts SET release_id = ?2, release_url = ?3, published_at = ?4, metrics_next_at = ?5, metrics_error = NULL, updated_at = ?5
+            WHERE id = ?1 AND state = 'PUBLISHED'`,
+      params: [id, post.id, post.permalink, post.publishedAt, now],
+    },
+  ]);
+}
+
 // ── "is this your post?" suggestions (suggestions.ts) ──────────────────────
 
 /** The other accounts' rows of these groups — a post the user cross-posted

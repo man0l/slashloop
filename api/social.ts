@@ -29,8 +29,26 @@ const FACEBOOK_APP_ID = '1817307489408008';
  *  (user access token; pages_show_list, pages_read_engagement, pages_manage_posts). */
 const FACEBOOK_PAGES_CONFIG_ID = '4606372189629641';
 
+/** Slashloop users whose TikTok connect goes through the Sandbox app. TikTok
+ *  only grants a scope still under review (video.list) to the Sandbox client,
+ *  so the review flow runs on the live site without touching other users. */
+const TIKTOK_SANDBOX_OWNERS = new Set(['c0223f61-a0f4-4b41-8ee7-2a92c4f12806']);
+
+function tiktokSandbox(): SocialConfig['tiktokSandbox'] {
+  const clientId = process.env.SOCIAL_TIKTOK_SANDBOX_CLIENT_ID;
+  const clientSecret = process.env.SOCIAL_TIKTOK_SANDBOX_CLIENT_SECRET;
+  return clientId && clientSecret ? { clientId, clientSecret } : undefined;
+}
+
+/** The config an OAuth connect by `sub` runs with. */
+export function connectConfig(sub: string): SocialConfig {
+  const cfg = socialConfigFromEnv();
+  return cfg.tiktokSandbox && TIKTOK_SANDBOX_OWNERS.has(sub) ? { ...cfg, tiktok: { ...cfg.tiktokSandbox, sandbox: true } } : cfg;
+}
+
 export function socialConfigFromEnv(): SocialConfig {
   return {
+    tiktokSandbox: tiktokSandbox(),
     // Stream drives the metadata scrub (video re-encode); absent = video
     // scrubbing fails with a setup message instead of silently skipping.
     scrub:
@@ -176,7 +194,7 @@ export async function POST(request: Request): Promise<Response> {
     return json(400, { error: 'unknown_provider' }, request);
   }
 
-  const cfg = socialConfigFromEnv();
+  const cfg = connectConfig(claims.sub);
   const registry = createRegistry(cfg);
   let providerImpl;
   try {

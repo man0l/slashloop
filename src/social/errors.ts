@@ -67,6 +67,15 @@ export function isPostGone(err: unknown): boolean {
   return err instanceof BadBodyError && !(err instanceof TransientProviderError) && GONE_DETAIL.test(err.detail ?? '');
 }
 
+/** The account's grant does not cover reading its posts (TikTok accounts
+ *  connected without video.list), or the post has no counters yet. */
+export class MetricsUnavailableError extends BadBodyError {
+  constructor(message: string, detail?: string) {
+    super(message, detail);
+    this.name = 'MetricsUnavailableError';
+  }
+}
+
 // Facebook code 10: the app lacks `pages_read_user_content` / Page Public
 // Content Access, so reads of a Page's posts are refused for every post until
 // Meta grants it. Not a credential failure — the account still publishes.
@@ -74,6 +83,7 @@ const METRICS_UNAVAILABLE = /\(#10\)|pages_read_user_content|Page Public Content
 
 /** True when a metrics read was refused for a missing app permission. */
 export function isMetricsUnavailable(err: unknown): boolean {
+  if (err instanceof MetricsUnavailableError) return true;
   return err instanceof ReconnectError && METRICS_UNAVAILABLE.test(err.message);
 }
 
