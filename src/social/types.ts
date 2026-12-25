@@ -117,6 +117,9 @@ export interface SocialProvider {
   /** The account's current handle/name/avatar (the platform's /me) — how a
    *  rename reaches the stored row between token refreshes (profile-sync.ts). */
   fetchProfile?(cfg: SocialConfig, token: string): Promise<AccountProfile>;
+  /** The public post id behind a draft the user has since posted from the
+   *  platform's app (TikTok inbox uploads), or null while it is not public. */
+  publishedDraftId?(token: string, publishId: string): Promise<string | null>;
 }
 
 export interface RecentPostsContext {

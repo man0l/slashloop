@@ -168,10 +168,16 @@ describe('socialMetricsTick', () => {
   });
 
   test('providers without fetchMetrics are never selected', async () => {
-    expect((TikTokProvider.prototype as { fetchMetrics?: unknown }).fetchMetrics).toBeUndefined();
-    insertPublished('tk', 'tiktok', NOW - H, NOW - 1);
-    const report = await socialMetricsTick({}, { nowSeconds: NOW });
-    expect(report.due).toBe(0);
+    const proto = TikTokProvider.prototype as { fetchMetrics?: unknown };
+    const original = proto.fetchMetrics;
+    proto.fetchMetrics = undefined;
+    try {
+      insertPublished('tk', 'tiktok', NOW - H, NOW - 1);
+      const report = await socialMetricsTick({}, { nowSeconds: NOW });
+      expect(report.due).toBe(0);
+    } finally {
+      proto.fetchMetrics = original;
+    }
   });
 
   test('a 401 refreshes the token once and retries; a failure keeps old counters', async () => {

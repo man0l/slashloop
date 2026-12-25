@@ -24,11 +24,11 @@
 
 import { createRegistry, getProvider } from './registry.js';
 import * as store from './store.js';
-import { isSubrequestLimit } from './errors.js';
+import { isMetricsUnavailable, isSubrequestLimit } from './errors.js';
 import { METRICS_WINDOW, withFreshToken } from './metrics.js';
 import { LOOKUP_WINDOW, MATCH_BEFORE, resolveManual } from './manual-lookup.js';
 import { refreshSuggestions } from './suggestions.js';
-import type { SocialConfig } from './types.js';
+import type { RecentPost, SocialConfig, SocialIntegrationRow, SocialProvider } from './types.js';
 
 const MINUTE = 60;
 
@@ -67,6 +67,7 @@ export async function socialDiscoveryTick(cfg: SocialConfig, options: DiscoveryO
       const recent = await withFreshToken(provider, cfg, integration, now, (token) =>
         provider.recentPosts!({ token, integration: { internalId: integration.internal_id, profile: integration.profile ?? '' } }),
       );
+      if (provider.publishedDraftId) await linkPostedDrafts(provider, integration, recent, now);
       const ids = await store.takenReleaseIds(integration.id, recent.map((p) => p.id));
 
       const pending = await store.pendingManualPosts(integration.id, now - LOOKUP_WINDOW, now + MATCH_BEFORE);
@@ -103,9 +104,28 @@ export async function socialDiscoveryTick(cfg: SocialConfig, options: DiscoveryO
       // Invocation fetch cap: every later call fails too — the rest stay due.
       if (isSubrequestLimit(err)) break;
       report.failed++;
-      console.warn(`[social] discovery ${integration.provider} ${integration.id}: ${(err as Error).message || 'listing failed'}`);
+      if (!isMetricsUnavailable(err)) console.warn(`[social] discovery ${integration.provider} ${integration.id}: ${(err as Error).message || 'listing failed'}`);
       await store.markDiscoveryFailed(integration.id, now + DISCOVERY_INTERVAL);
     }
   }
   return report;
+}
+
+/** Drafts looked up per account and run. */
+const DRAFTS_PER_RUN = 5;
+
+/** A draft Slashloop sent that the user then posted from the platform's app:
+ *  its row takes the real post id, so it is tracked instead of a twin. */
+async function linkPostedDrafts(provider: SocialProvider, integration: SocialIntegrationRow, recent: RecentPost[], now: number): Promise<void> {
+  if (!recent.length) return;
+  for (const draft of await store.unpostedDrafts(integration.id, now - LOOKUP_WINDOW, DRAFTS_PER_RUN)) {
+    try {
+      const id = await provider.publishedDraftId!(integration.token, draft.release_id!);
+      const post = id && recent.find((p) => p.id === id);
+      if (post) await store.linkDraft(draft.id, integration.id, post, now);
+    } catch (err) {
+      if (isSubrequestLimit(err)) throw err;
+      console.warn(`[social] draft ${draft.id}: ${(err as Error).message}`);
+    }
+  }
 }
