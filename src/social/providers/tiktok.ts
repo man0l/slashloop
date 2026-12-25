@@ -9,14 +9,28 @@
 // the public image URLs itself, and only from a domain or URL prefix verified
 // in the developer app (URL properties). verifiedPhotoUrl() moves every photo
 // onto that host first.
+//
+// A draft ends as SEND_TO_USER_INBOX: the creator posts it in the TikTok app.
+// draftStatus() asks the same status endpoint later — it turns
+// PUBLISH_COMPLETE with the public post id once they do (manual-lookup.ts
+// polls it). With the video.list scope (cfg.tiktok.videoList, once TikTok
+// approves it for the app) the account's videos are listed too: that gives
+// the real share link and publish time, the caption match when the status no
+// longer answers, the import of videos posted outside Slashloop, and counters.
 
-import { BadBodyError, ReconnectError, RefreshTokenError } from '../errors.js';
+import { BadBodyError, PostGoneError, ReconnectError, RefreshTokenError } from '../errors.js';
 import { assertPublicHttpUrl, extractMessage, fetchMediaRange, fetchMediaSize, providerFetch } from '../fetch.js';
 import { mediaFetch } from '../../lib/worker-fetch.js';
 import { UploadError, storeSocialMediaFromUrl } from '../media-upload.js';
-import type { AccountProfile, AuthTokenDetails, PendingCheck, PostDetails, PostResponse, ProviderId, ProviderPostContext, SocialConfig, SocialProvider } from '../types.js';
+import { num } from '../metrics-util.js';
+import type {
+  AccountProfile, AuthTokenDetails, DraftStatus, MetricsContext, PendingCheck, PendingData, PostDetails, PostMetrics, PostResponse, ProviderId,
+  ProviderPostContext, RecentPost, RecentPostsContext, SocialConfig, SocialProvider,
+} from '../types.js';
 
 const API = 'https://open.tiktokapis.com/v2';
+/** Where the creator finishes a draft: the TikTok inbox. */
+export const TIKTOK_INBOX_URL = 'https://www.tiktok.com/messages';
 
 /** A photo URL TikTok will accept for PULL_FROM_URL: one on the thumbs
  *  bucket's public base, which must be a host under the domain verified in
@@ -40,6 +54,18 @@ export class TikTokProvider implements SocialProvider {
   // Drafts-only: uploads land in the creator's TikTok inbox for review —
   // Direct Post is deliberately off (no video.publish scope requested).
   scopes = ['user.info.basic', 'video.upload'];
+
+  /** Set by configure() when the app holds video.list — absent otherwise, so
+   *  the discovery and metrics ticks never select TikTok without it. */
+  recentPosts?: (ctx: RecentPostsContext) => Promise<RecentPost[]>;
+  fetchMetrics?: (ctx: MetricsContext) => Promise<PostMetrics>;
+
+  configure(cfg: SocialConfig): void {
+    if (!cfg.tiktok?.videoList) return;
+    this.scopes = ['user.info.basic', 'video.upload', 'video.list'];
+    this.recentPosts = (ctx) => this.listVideos(ctx);
+    this.fetchMetrics = (ctx) => this.videoMetrics(ctx);
+  }
 
   /** Chunk rules: TikTok accepts a single chunk up to 64MB; bigger files go
    *  out as 10MB chunks with the remainder riding in the final PUT. */
@@ -265,42 +291,117 @@ export class TikTokProvider implements SocialProvider {
     }
   }
 
-  async checkPostStatus(ctx: ProviderPostContext): Promise<PendingCheck> {
-    const publishId = str(ctx.pendingData?.publishId);
-    const status = await providerFetch(`${API}/post/publish/status/fetch/`, {
+  /** /status/fetch/ for one publish id. The post id is an int64 — read from
+   *  the raw body, JSON.parse would round it. */
+  private async publishStatus(token: string, publishId: string): Promise<{ status?: string; message?: string; postId?: string }> {
+    const response = await providerFetch(`${API}/post/publish/status/fetch/`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${ctx.token}`, 'Content-Type': 'application/json; charset=UTF-8' },
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json; charset=UTF-8' },
       body: JSON.stringify({ publish_id: publishId }),
       classify: this.classify,
-    })
-      .then((r) => r.json() as Promise<Record<string, any>>)
-      .catch((err) => {
-        // Transient poll errors must NOT fail the post — it may already be
-        // live; keep pending so the engine checks again next tick.
-        if (err instanceof BadBodyError) return { data: { status: 'TRANSIENT', message: (err as Error).message } } as Record<string, any>;
-        throw err;
-      });
+    });
+    const text = await response.text();
+    let data: Record<string, any> = {};
+    try {
+      data = (JSON.parse(text) as Record<string, any>)?.data ?? {};
+    } catch {
+      /* non-JSON body: no status */
+    }
+    return {
+      status: str(data.status) || undefined,
+      message: str(data.fail_reason) || str(data.message) || undefined,
+      postId: /"publicaly_available_post_id"\s*:\s*\[\s*"?(\d+)/.exec(text)?.[1],
+    };
+  }
 
-    switch (status?.data?.status) {
+  private videoUrl(integration: { internalId: string; profile: string }, postId: string): string {
+    // profile is a display name (may hold spaces), not the @handle.
+    return `https://www.tiktok.com/@${encodeURIComponent(integration.profile || integration.internalId)}/video/${postId}`;
+  }
+
+  async checkPostStatus(ctx: ProviderPostContext): Promise<PendingCheck> {
+    const publishId = str(ctx.pendingData?.publishId);
+    const status = await this.publishStatus(ctx.token, publishId).catch((err) => {
+      // Transient poll errors must NOT fail the post — it may already be
+      // live; keep pending so the engine checks again next tick.
+      if (err instanceof BadBodyError) return { status: 'TRANSIENT' } as Awaited<ReturnType<TikTokProvider['publishStatus']>>;
+      throw err;
+    });
+
+    switch (status.status) {
       case 'PUBLISH_COMPLETE': {
-        const publicId = status?.data?.publicaly_available_post_id?.[0];
-        // profile is a display name (may hold spaces), not the @handle.
         const profile = encodeURIComponent(ctx.integration.profile || ctx.integration.internalId);
         return {
           status: 'completed',
-          postId: publicId ? String(publicId) : publishId,
-          releaseUrl: publicId ? `https://www.tiktok.com/@${profile}/video/${publicId}` : `https://www.tiktok.com/@${profile}`,
+          postId: status.postId ?? publishId,
+          releaseUrl: status.postId ? this.videoUrl(ctx.integration, status.postId) : `https://www.tiktok.com/@${profile}`,
         };
       }
       case 'SEND_TO_USER_INBOX':
         // Drafts mode: uploads land in the creator's TikTok inbox for review
-        // — this is the expected terminal state, surfaced as completed.
-        return { status: 'completed', postId: publishId, releaseUrl: 'https://www.tiktok.com/messages' };
+        // — the upload is done, the post is not live yet (draftStatus below).
+        return { status: 'inbox', pendingData: { publishId }, releaseUrl: TIKTOK_INBOX_URL };
       case 'FAILED':
-        throw new BadBodyError(status?.data?.message || 'TikTok refused to publish the post');
+        throw new BadBodyError(status.message || 'TikTok refused to publish the post');
       default:
         return { status: 'pending', pendingData: { publishId } };
     }
+  }
+
+  /** Has the creator posted the draft? Same status endpoint as the upload
+   *  poll; a publish id TikTok no longer knows reads 'unknown'. */
+  async draftStatus(ctx: { token: string; pendingData: PendingData; integration: { internalId: string; profile: string } }): Promise<DraftStatus> {
+    const publishId = str(ctx.pendingData.publishId);
+    if (!publishId) return { state: 'unknown' };
+    let status: Awaited<ReturnType<TikTokProvider['publishStatus']>>;
+    try {
+      status = await this.publishStatus(ctx.token, publishId);
+    } catch (err) {
+      if (err instanceof BadBodyError) return { state: 'unknown' };
+      throw err;
+    }
+    switch (status.status) {
+      case 'PUBLISH_COMPLETE':
+        return status.postId ? { state: 'posted', id: status.postId, permalink: this.videoUrl(ctx.integration, status.postId) } : { state: 'posted' };
+      case 'SEND_TO_USER_INBOX':
+      case 'PROCESSING_UPLOAD':
+      case 'PROCESSING_DOWNLOAD':
+        return { state: 'waiting' };
+      default:
+        return { state: 'unknown' };
+    }
+  }
+
+  /** The account's latest 20 public videos (video.list). */
+  private async listVideos(ctx: RecentPostsContext): Promise<RecentPost[]> {
+    const res = await this.tiktokPost('/video/list/?fields=id,create_time,share_url,video_description,title', ctx.token, { max_count: 20 });
+    const videos = (res?.data?.videos ?? []) as Array<{ id?: unknown; create_time?: unknown; share_url?: unknown; video_description?: unknown; title?: unknown }>;
+    return videos.flatMap((v) => {
+      const publishedAt = Number(v.create_time);
+      if (!v.id || !str(v.share_url) || !Number.isFinite(publishedAt) || publishedAt <= 0) return [];
+      return [{ id: String(v.id), permalink: str(v.share_url), publishedAt, text: str(v.video_description), ...(str(v.title) ? { title: str(v.title) } : {}) }];
+    });
+  }
+
+  /** Lifetime counters of one video (video.list); a video the account no
+   *  longer has is answered with an empty list. */
+  private async videoMetrics(ctx: MetricsContext): Promise<PostMetrics> {
+    const res = await this.tiktokPost('/video/query/?fields=id,view_count,like_count,comment_count,share_count', ctx.token, {
+      filters: { video_ids: [ctx.releaseId] },
+    });
+    const video = ((res?.data?.videos ?? []) as Array<Record<string, unknown>>).find((v) => String(v.id) === ctx.releaseId);
+    if (!video) throw new PostGoneError();
+    return { views: num(video.view_count), likes: num(video.like_count), comments: num(video.comment_count), shares: num(video.share_count) };
+  }
+
+  private async tiktokPost(path: string, token: string, body: unknown): Promise<Record<string, any>> {
+    const response = await providerFetch(`${API}${path}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json; charset=UTF-8' },
+      body: JSON.stringify(body),
+      classify: this.classify,
+    });
+    return (await response.json()) as Record<string, any>;
   }
 }
 

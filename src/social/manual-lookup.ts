@@ -13,6 +13,12 @@
 //     SLA-1940) → the account's only free post published near the planned
 //     time, when no other pending MANUAL row of the account could claim it
 //     (planned near it too, or its caption matches it).
+// A draft sent to the platform's inbox (TikTok — store.markSentToInbox) is a
+// MANUAL row too, until the user posts it in the app. The platform is asked
+// first (provider.draftStatus): it names the post once it is live, and while
+// the draft still waits the listing is not read. Such a row is otherwise
+// matched by caption only — a video near its planned time is not assumed to
+// be the draft.
 // A platform id another row of the account already holds is never taken —
 // except by a row discovery.ts imported for a post made outside Slashloop:
 // the MANUAL row adopts it (one row per post, metrics history kept).
@@ -29,7 +35,7 @@ import * as store from './store.js';
 import { isSubrequestLimit } from './errors.js';
 import { postShortcode } from './links.js';
 import { withFreshToken } from './metrics.js';
-import type { ProviderId, RecentPost, SocialConfig, SocialIntegrationRow, SocialPostRow } from './types.js';
+import type { DraftStatus, ProviderId, RecentPost, SocialConfig, SocialIntegrationRow, SocialPostRow } from './types.js';
 
 const MINUTE = 60;
 const HOUR = 60 * MINUTE;
@@ -71,7 +77,13 @@ function captionsMatch(a: string, b: string): boolean {
   return n >= CAPTION_MIN && a.slice(0, n) === b.slice(0, n);
 }
 
-type Want = { releaseUrl: string | null; publishDate: number; caption: string };
+type Want = {
+  releaseUrl: string | null;
+  publishDate: number;
+  caption: string;
+  /** Never matched on time alone (an inbox draft: the user posts it whenever). */
+  captionOnly?: boolean;
+};
 
 function captionHit(want: Want, p: RecentPost): boolean {
   const caption = captionKey(want.caption);
@@ -101,13 +113,19 @@ export function matchRecentPost(
   const hits = pool.filter((p) => captionHit(want, p));
   hits.sort((a, b) => Math.abs(a.publishedAt - want.publishDate) - Math.abs(b.publishedAt - want.publishDate));
   if (hits[0]) return hits[0];
+  if (want.captionOnly) return null;
   const near = pool.filter((p) => isNear(p, want.publishDate));
   if (near.length !== 1) return null;
   const [only] = near;
   return others.some((o) => isNear(only, o.publishDate) || captionHit(o, only)) ? null : only;
 }
 
-const wantOf = (post: SocialPostRow): Want => ({ releaseUrl: post.release_url, publishDate: post.publish_date, caption: post.content ?? '' });
+const wantOf = (post: SocialPostRow): Want => ({
+  releaseUrl: post.release_url,
+  publishDate: post.publish_date,
+  caption: post.content ?? '',
+  ...(store.inboxDraft(post) ? { captionOnly: true } : {}),
+});
 
 /** The account's held platform ids (store.takenReleaseIds), updated as rows
  *  are resolved within a tick. */
@@ -122,6 +140,12 @@ export async function resolveManual(post: SocialPostRow, recent: RecentPost[], i
   const others = pending.filter((p) => p.id !== post.id).map(wantOf);
   const hit = matchRecentPost(post.provider, recent, wantOf(post), ids.held, others);
   if (!hit) return false;
+  await claimPost(post, hit, ids, now, pending);
+  return true;
+}
+
+/** Write `hit` as the row's post (see resolveManual). */
+async function claimPost(post: SocialPostRow, hit: Pick<RecentPost, 'id' | 'permalink' | 'publishedAt'>, ids: HeldIds, now: number, pending: SocialPostRow[] = []): Promise<void> {
   const at = pending.findIndex((p) => p.id === post.id);
   if (at >= 0) pending.splice(at, 1);
   const imported = ids.discovered.get(hit.id);
@@ -132,7 +156,6 @@ export async function resolveManual(post: SocialPostRow, recent: RecentPost[], i
     await store.markManualFound(post.id, hit.id, hit.permalink, hit.publishedAt, now);
   }
   ids.held.add(hit.id);
-  return true;
 }
 
 export interface ManualLookupOptions {
@@ -152,7 +175,7 @@ export interface ManualLookupReport {
 export async function socialManualLookupTick(cfg: SocialConfig, options: ManualLookupOptions = {}): Promise<ManualLookupReport> {
   const now = options.nowSeconds ?? Math.floor(Date.now() / 1000);
   const registry = createRegistry(cfg);
-  const providers = [...registry.values()].filter((p) => typeof p.recentPosts === 'function').map((p) => p.identifier);
+  const providers = [...registry.values()].filter((p) => typeof p.recentPosts === 'function' || typeof p.draftStatus === 'function').map((p) => p.identifier);
   const due = await store.manualPostsDueForLookup(providers, options.limit ?? 4, now, now - LOOKUP_WINDOW);
   const report: ManualLookupReport = { due: due.length, found: 0, missing: 0, failed: 0 };
 
@@ -172,15 +195,48 @@ export async function socialManualLookupTick(cfg: SocialConfig, options: ManualL
       continue;
     }
     const provider = getProvider(registry, post.provider);
-    try {
+    const account = { internalId: integration.internal_id, profile: integration.profile ?? '' };
+    const listing = async (): Promise<RecentPost[]> => {
       if (!recent.has(integration.id)) {
-        recent.set(
-          integration.id,
-          await withFreshToken(provider, cfg, integration, now, (token) =>
-            provider.recentPosts!({ token, integration: { internalId: integration.internal_id, profile: integration.profile ?? '' } }),
-          ),
-        );
+        recent.set(integration.id, await withFreshToken(provider, cfg, integration, now, (token) => provider.recentPosts!({ token, integration: account })));
       }
+      return recent.get(integration.id)!;
+    };
+    try {
+      const pendingData = store.inboxDraft(post);
+      let draft: DraftStatus | null = null;
+      if (pendingData && provider.draftStatus) {
+        draft = await withFreshToken(provider, cfg, integration, now, (token) => provider.draftStatus!({ token, pendingData, integration: account }));
+      }
+      if (draft?.state === 'waiting') {
+        await store.saveLookupMiss(post.id, `Waiting in the ${provider.name} inbox`, nextAt);
+        report.missing++;
+        continue;
+      }
+      if (draft?.state === 'posted' && draft.id) {
+        // The platform named the post: the listing only adds the share link
+        // and publish time (it needs a scope older connections lack).
+        const listed = provider.recentPosts ? (await listing().catch(() => [])).find((p) => p.id === draft.id) : undefined;
+        const hit = listed ?? { id: draft.id, permalink: draft.permalink ?? post.release_url ?? '', publishedAt: now };
+        const ids = await store.takenReleaseIds(integration.id, [hit.id]);
+        if (ids.held.has(hit.id)) {
+          await store.saveLookupMiss(post.id, `Another post already holds this ${provider.name} post`, nextAt);
+          report.missing++;
+        } else {
+          await claimPost(post, hit, ids, now, pending.get(integration.id));
+          taken.get(integration.id)?.held.add(hit.id);
+          report.found++;
+        }
+        continue;
+      }
+      if (!provider.recentPosts) {
+        // Nothing to match against. A draft is asked about again on the
+        // cadence; a hand-made post only when the listing becomes available.
+        await store.saveLookupMiss(post.id, `Not found on ${provider.name} yet`, pendingData ? nextAt : now + 12 * HOUR);
+        report.missing++;
+        continue;
+      }
+      await listing();
       if (!taken.has(integration.id)) taken.set(integration.id, await store.takenReleaseIds(integration.id, recent.get(integration.id)!.map((p) => p.id)));
       if (!pending.has(integration.id)) pending.set(integration.id, await store.pendingManualPosts(integration.id, now - LOOKUP_WINDOW, now + MATCH_BEFORE));
       if (await resolveManual(post, recent.get(integration.id)!, taken.get(integration.id)!, now, pending.get(integration.id)!)) {

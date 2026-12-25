@@ -811,7 +811,7 @@ export async function markManualFound(id: string, releaseId: string, releaseUrl:
   await rawBatch([
     {
       sql: `UPDATE social_posts SET state = 'PUBLISHED', release_id = ?2, release_url = ?3, published_at = ?4, metrics_next_at = ?5,
-              metrics_error = NULL, error = NULL, updated_at = ?5
+              metrics_error = NULL, error = NULL, pending_data = NULL, updated_at = ?5
             WHERE id = ?1 AND state = 'MANUAL' AND release_id IS NULL`,
       params: [id, releaseId, releaseUrl, publishedAt, now],
     },
@@ -1017,6 +1017,34 @@ export async function markPublished(id: string, postId: string, releaseUrl: stri
       params: [id, postId, releaseUrl, nowSeconds(), nowSeconds() + 600],
     },
   ]);
+}
+
+/** The upload reached the platform's inbox as a draft the user still has to
+ *  post there (TikTok). Nothing is live, so the row is not PUBLISHED: it waits
+ *  as MANUAL without a platform id — the manual lookup (manual-lookup.ts)
+ *  promotes it with the real id and link once the user posts it. `releaseUrl`
+ *  is the inbox link; `pendingData` is kept for the provider's draftStatus. */
+export async function markSentToInbox(id: string, pendingData: unknown, releaseUrl: string, now = nowSeconds()): Promise<void> {
+  await rawBatch([
+    {
+      sql: `UPDATE social_posts SET state = 'MANUAL', release_id = NULL, release_url = ?2, pending_data = ?3, error = NULL, updated_at = ?4,
+              published_at = NULL, metrics_next_at = ?5, metrics_error = NULL
+            WHERE id = ?1`,
+      params: [id, releaseUrl, JSON.stringify(pendingData), now, now + 120],
+    },
+  ]);
+}
+
+/** A MANUAL row that is a draft waiting in the platform's inbox
+ *  (markSentToInbox): what the provider needs to ask about it, else null. */
+export function inboxDraft(row: Pick<SocialPostRow, 'state' | 'release_id' | 'pending_data'>): Record<string, unknown> | null {
+  if (row.state !== 'MANUAL' || row.release_id || !row.pending_data) return null;
+  try {
+    const data = JSON.parse(row.pending_data) as unknown;
+    return data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
 }
 
 // ── metrics ─────────────────────────────────────────────────────────────────

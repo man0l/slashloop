@@ -18,7 +18,7 @@ import { createRegistry, getProvider } from './registry.js';
 import * as store from './store.js';
 import { BadBodyError, ReconnectError, RefreshTokenError, isAuthFailure, isSubrequestLimit, isTransientError } from './errors.js';
 import { mediaWithScrubbedUrl, nextScrubItem, scrubImageToR2, streamDelete, streamDownloadToR2, streamDownloadUrl, streamStatus, streamUpload } from './scrub.js';
-import type { ProviderPostContext, SocialConfig, SocialIntegrationRow, SocialPostRow } from './types.js';
+import type { PendingCheck, ProviderPostContext, SocialConfig, SocialIntegrationRow, SocialPostRow } from './types.js';
 
 export interface TickOptions {
   /** Max posts claimed per tick (subrequest/wall-clock budget guard). */
@@ -283,15 +283,15 @@ async function advancePost(
   try {
     const check = await provider.checkPostStatus(ctx);
 
-    if (check.status === 'completed') {
-      await store.markPublished(post.id, check.postId, check.releaseUrl);
+    if (isTerminal(check)) {
+      await settle(post.id, check);
       return { kind: 'published' };
     }
 
     if (check.status === 'ready' && provider.finalizePost) {
       const finalized = await provider.finalizePost({ ...ctx, pendingData: check.pendingData });
-      if (finalized.status === 'completed') {
-        await store.markPublished(post.id, finalized.postId, finalized.releaseUrl);
+      if (isTerminal(finalized)) {
+        await settle(post.id, finalized);
         return { kind: 'published' };
       }
       // 'pending'/'ready' both mean "progress persisted, come back later".
@@ -304,6 +304,19 @@ async function advancePost(
   } catch (err) {
     return await handleProviderError(err, { registry, cfg, post, integration, provider, limits, pendingData });
   }
+}
+
+type TerminalCheck = Extract<PendingCheck, { status: 'completed' | 'inbox' }>;
+
+function isTerminal(check: PendingCheck): check is TerminalCheck {
+  return check.status === 'completed' || check.status === 'inbox';
+}
+
+/** Write a terminal check to the row: live (PUBLISHED), or handed to the
+ *  platform's inbox as a draft the user posts there. */
+async function settle(postId: string, check: TerminalCheck): Promise<void> {
+  if (check.status === 'completed') await store.markPublished(postId, check.postId, check.releaseUrl);
+  else await store.markSentToInbox(postId, check.pendingData, check.releaseUrl);
 }
 
 /** Scope names from a platform 401 body like `Missing: ['boards:write']`. */

@@ -38,7 +38,13 @@ export function socialConfigFromEnv(): SocialConfig {
         ? { accountId: process.env.CLOUDFLARE_ACCOUNT_ID, token: process.env.CLOUDFLARE_STREAM_TOKEN }
         : undefined,
     tiktok: process.env.SOCIAL_TIKTOK_CLIENT_ID
-      ? { clientId: process.env.SOCIAL_TIKTOK_CLIENT_ID, clientSecret: process.env.SOCIAL_TIKTOK_CLIENT_SECRET ?? '' }
+      ? {
+          clientId: process.env.SOCIAL_TIKTOK_CLIENT_ID,
+          clientSecret: process.env.SOCIAL_TIKTOK_CLIENT_SECRET ?? '',
+          // Off until TikTok approves video.list for the app: asking for a
+          // scope the app does not hold fails the connect.
+          videoList: process.env.SOCIAL_TIKTOK_VIDEO_LIST === '1',
+        }
       : undefined,
     youtube: process.env.SOCIAL_GOOGLE_CLIENT_ID
       ? { clientId: process.env.SOCIAL_GOOGLE_CLIENT_ID, clientSecret: process.env.SOCIAL_GOOGLE_CLIENT_SECRET ?? '' }

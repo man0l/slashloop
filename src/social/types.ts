@@ -45,7 +45,20 @@ export interface PostResponse {
 export type PendingCheck =
   | { status: 'pending'; pendingData: PendingData }
   | { status: 'ready'; pendingData: PendingData }
-  | { status: 'completed'; postId: string; releaseUrl: string };
+  | { status: 'completed'; postId: string; releaseUrl: string }
+  /** Delivered as a draft the user still has to post in the platform's app
+   *  (TikTok inbox). `releaseUrl` is where they finish it; `pendingData` keeps
+   *  what draftStatus needs to find the post once it is live. */
+  | { status: 'inbox'; pendingData: PendingData; releaseUrl: string };
+
+/** What became of a draft the user finishes in the platform's app. */
+export type DraftStatus =
+  /** Posted. `id`/`permalink` are absent when the platform does not name the post (a private one). */
+  | { state: 'posted'; id?: string; permalink?: string }
+  /** Still waiting in the app. */
+  | { state: 'waiting' }
+  /** The platform no longer answers for this draft. */
+  | { state: 'unknown' };
 
 /** A per-post destination inside a connected account (a Pinterest board).
  *  Providers that need one implement listDestinations and require the chosen
@@ -114,6 +127,9 @@ export interface SocialProvider {
   /** The account's latest posts, newest first — how a post the user made by
    *  hand is found (manual-lookup.ts). Absent = no lookup on this platform. */
   recentPosts?(ctx: RecentPostsContext): Promise<RecentPost[]>;
+  /** Whether a draft sent to the platform's inbox (PendingCheck 'inbox') has
+   *  been posted by the user — manual-lookup.ts asks before it matches by caption. */
+  draftStatus?(ctx: { token: string; pendingData: PendingData; integration: { internalId: string; profile: string } }): Promise<DraftStatus>;
   /** The account's current handle/name/avatar (the platform's /me) — how a
    *  rename reaches the stored row between token refreshes (profile-sync.ts). */
   fetchProfile?(cfg: SocialConfig, token: string): Promise<AccountProfile>;
@@ -180,7 +196,9 @@ export interface MetricsContext {
 }
 
 export interface SocialConfig {
-  tiktok?: { clientId: string; clientSecret: string };
+  /** videoList: the app is approved for the video.list scope — connect asks
+   *  for it, and the account's videos are listed and their counters read. */
+  tiktok?: { clientId: string; clientSecret: string; videoList?: boolean };
   youtube?: { clientId: string; clientSecret: string };
   instagram?: { clientId: string; clientSecret: string; graphVersion?: string };
   threads?: { clientId: string; clientSecret: string };

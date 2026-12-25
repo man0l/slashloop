@@ -33,6 +33,9 @@ export interface CalendarGroup {
     /** The connected account this row publishes to. */
     account: { id: string; name: string | null; profile: string | null; picture: string | null; lane: string | null };
     state: string;
+    /** Delivered to the platform's inbox as a draft (TikTok): the user posts
+     *  it in the app; releaseUrl is the inbox until the real post is found. */
+    inboxDraft?: true;
     releaseUrl: string | null;
     error: string | null;
     needsReconnect?: boolean;
@@ -77,6 +80,7 @@ export function groupRows(rows: SocialPostRow[]): CalendarGroup[] {
     } else {
       adoptThumbnails(group.media, safeMedia(row.media));
     }
+    const inbox = socialStore.inboxDraft(row) !== null;
     group.posts.push({
       id: row.id,
       provider: row.provider as ProviderId,
@@ -87,7 +91,11 @@ export function groupRows(rows: SocialPostRow[]): CalendarGroup[] {
         picture: row.account_picture ?? null,
         lane: laneAndPrimary(parseStoredTags(row.account_tags)).lane,
       },
-      state: row.state,
+      // A draft in the platform's inbox is a MANUAL row underneath (the manual
+      // lookup links it once the user posts it) but reads as the delivered
+      // post it has always been shown as; inboxDraft tells the two apart.
+      state: inbox ? 'PUBLISHED' : row.state,
+      ...(inbox ? { inboxDraft: true as const } : {}),
       releaseUrl: row.release_url ?? null,
       error: row.error ?? null,
       ...(row.provider === 'instagram' && wantsTrialReel(safeSettings(row.settings)) ? { trialReel: true as const } : {}),
