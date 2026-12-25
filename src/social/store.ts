@@ -445,6 +445,7 @@ export async function listGroupRows(ownerId: string, target: { groupId?: string;
 /** Reschedule a whole group. A group with any PROCESSING row is left entirely
  *  untouched (409 upstream): that row is mid-upload and moving it would desync
  *  the engine, and a partial move would hand the retry a half-moved group.
+ *  ERROR rows are requeued (ERROR → QUEUE, error cleared) so the move retries them.
  *  DRAFT groups reschedule too (they keep their DRAFT state until explicitly scheduled),
  *  and so do MANUAL ones (a date the user plans to post by hand).
  *  The result is READ BACK in a second round trip after the write commits —
@@ -458,7 +459,12 @@ export async function rescheduleGroup(ownerId: string, groupId: string, publishD
       params: [groupId, ownerId],
     },
     {
-      sql: `UPDATE social_posts SET publish_date = ?3, updated_at = ?4
+      // An ERROR row goes back to QUEUE: the engine only claims QUEUE rows, so a
+      // moved row left in ERROR would never be tried again.
+      sql: `UPDATE social_posts SET publish_date = ?3, updated_at = ?4,
+              error = CASE WHEN state = 'ERROR' THEN NULL ELSE error END,
+              attempts = CASE WHEN state = 'ERROR' THEN 0 ELSE attempts END,
+              state = CASE WHEN state = 'ERROR' THEN 'QUEUE' ELSE state END
             WHERE group_id = ?1 AND owner_id = ?2 AND state IN ('QUEUE', 'ERROR', 'DRAFT', 'MANUAL')
               AND NOT EXISTS (SELECT 1 FROM social_posts p WHERE p.group_id = ?1 AND p.owner_id = ?2 AND p.state = 'PROCESSING')`,
       params: [groupId, ownerId, publishDate, nowSeconds()],

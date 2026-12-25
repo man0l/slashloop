@@ -371,6 +371,20 @@ describe('reschedule_social_post', () => {
     expect(rowsOf(groupId).every((r) => r.publish_date === Date.parse(LATER) / 1000 && r.state === 'QUEUE')).toBe(true);
   });
 
+  test('requeues an errored post so the engine retries it; published rows stay put', async () => {
+    const groupId = (await call('create_social_post', { integrationIds: ['tt-a', 'ig-a'], content: 'q', media: [IMG], publishAt: FUTURE })).body.groupId;
+    db.run("UPDATE social_posts SET state = 'ERROR', error = 'needs re-auth', attempts = 3 WHERE group_id = ? AND provider = 'tiktok'", [groupId]);
+    db.run("UPDATE social_posts SET state = 'PUBLISHED' WHERE group_id = ? AND provider = 'instagram'", [groupId]);
+    const { isError, body } = await call('reschedule_social_post', { groupId, publishAt: LATER });
+    expect(isError).toBe(false);
+    expect(body.updated).toBe(1);
+    const rows = db.query('SELECT provider, state, publish_date, error, attempts FROM social_posts WHERE group_id = ? ORDER BY provider').all(groupId);
+    expect(rows).toEqual([
+      { provider: 'instagram', state: 'PUBLISHED', publish_date: FUTURE_S, error: null, attempts: 0 },
+      { provider: 'tiktok', state: 'QUEUE', publish_date: Date.parse(LATER) / 1000, error: null, attempts: 0 },
+    ]);
+  });
+
   test('surfaces the 409 case: a PROCESSING row blocks the move and nothing changes', async () => {
     const groupId = (await call('create_social_post', { integrationIds: ['tt-a', 'ig-a'], content: 'q', media: [IMG], publishAt: FUTURE })).body.groupId;
     db.run("UPDATE social_posts SET state = 'PROCESSING' WHERE group_id = ? AND provider = 'tiktok'", [groupId]);
