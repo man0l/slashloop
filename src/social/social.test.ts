@@ -5,7 +5,7 @@
 import { describe, expect, test } from 'bun:test';
 import { signOAuthState, verifyOAuthState } from './oauth-state.js';
 import { assertPublicHttpUrl, extractMessage } from './fetch.js';
-import { BadBodyError, classifyHttpError, connectFailureReason } from './errors.js';
+import { BadBodyError, classifyHttpError, connectFailureReason, RefreshTokenError } from './errors.js';
 import { TikTokProvider } from './providers/tiktok.js';
 import { YouTubeProvider, youtubeTitleFromCaption } from './providers/youtube.js';
 import { InstagramProvider } from './providers/instagram.js';
@@ -73,6 +73,19 @@ describe('fetch guards', () => {
 describe('tiktok provider', () => {
   const provider = new TikTokProvider();
 
+  test('refreshToken maps invalid_grant (200 or 400) to RefreshTokenError', async () => {
+    const cfg = { tiktok: { clientId: 'k', clientSecret: 's' } } as any;
+    const real = globalThis.fetch;
+    try {
+      for (const status of [200, 400]) {
+        globalThis.fetch = (async () => new Response('{"error":"invalid_grant"}', { status })) as any;
+        await expect(provider.refreshToken(cfg, 'rt')).rejects.toBeInstanceOf(RefreshTokenError);
+      }
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+
   test('chunkPlan: single chunk up to 64MB, 10MB chunks beyond', () => {
     expect(provider.chunkPlan(10 * 1024 * 1024)).toEqual({ chunkSize: 10 * 1024 * 1024, totalChunkCount: 1 });
     expect(provider.chunkPlan(64 * 1024 * 1024)).toEqual({ chunkSize: 64 * 1024 * 1024, totalChunkCount: 1 });
@@ -91,6 +104,7 @@ describe('tiktok provider', () => {
 
   test('classify maps the documented error taxonomy', () => {
     expect(provider.classify('{"error":"access_token_invalid"}', 401)).toBe('refresh-token');
+    expect(provider.classify('{"error":"invalid_grant"}', 400)).toBe('refresh-token');
     expect(provider.classify('{"error":"reached_active_user_cap"}', 200)).toBe('reconnect');
     expect(provider.classify('{"error":"rate_limit_exceeded"}', 429)).toBe('retry');
     expect(provider.classify('{"error":"spam_risk_text"}', 400)).toBe('bad-body');
