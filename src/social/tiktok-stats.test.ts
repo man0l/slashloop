@@ -1,4 +1,4 @@
-// video.list: post stats, the Sandbox-only consent, and drafts posted from the app.
+// video.list: post stats, who is asked for the scope, and drafts posted from the app.
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -22,25 +22,13 @@ function stub(reply: (url: URL) => Response) {
     return reply(url);
   }) as typeof fetch;
 }
-const live = { tiktok: { clientId: 'live', clientSecret: 's' }, tiktokSandbox: { clientId: 'sbx', clientSecret: 't' } };
-const sandbox = { ...live, tiktok: { ...live.tiktokSandbox, sandbox: true } };
+const live = { tiktok: { clientId: 'live', clientSecret: 's' } };
 
 describe('TikTok video.list', () => {
-  test('only the Sandbox connect asks for video.list', async () => {
-    const scope = async (cfg: typeof live) => new URL(await provider.generateAuthUrl(cfg, 'https://x/cb', 's')).searchParams.get('scope');
-    expect(await scope(live)).toBe('user.info.basic,video.upload');
-    expect(await scope(sandbox)).toBe('user.info.basic,video.upload,video.list');
-  });
-
-  test('a Sandbox account is refreshed with the Sandbox client, others with the live one', async () => {
-    stub((url) => Response.json(url.pathname.endsWith('/token/') ? { access_token: 'a', refresh_token: 'r', open_id: 'o' } : { data: { user: { open_id: 'o' } } }));
-    const { refreshToken } = await provider.authenticate(sandbox, 'code', 'https://x/cb', 's');
-    expect(refreshToken).toBe('sandbox:r');
-    expect((await provider.refreshToken(live, refreshToken!)).refreshToken).toBe('sandbox:r');
-    const sent = new URLSearchParams(calls[2].body);
-    expect([sent.get('client_key'), sent.get('refresh_token')]).toEqual(['sbx', 'r']);
-    expect((await provider.refreshToken(live, 'plain')).refreshToken).toBe('r');
-    expect(new URLSearchParams(calls[4].body).get('client_key')).toBe('live');
+  test('the live app does not ask for video.list before it is approved', async () => {
+    const scope = async (clientId: string) => new URL(await provider.generateAuthUrl({ tiktok: { clientId, clientSecret: 's' } }, 'https://x/cb', 's')).searchParams.get('scope');
+    expect(await scope('awhfsnzcoy8du3vx')).toBe('user.info.basic,video.upload');
+    expect(await scope('sandbox-key')).toBe('user.info.basic,video.upload,video.list');
   });
 
   test('reads counters, a missing video is gone, a draft or missing scope is unavailable', async () => {

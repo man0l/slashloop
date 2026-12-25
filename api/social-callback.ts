@@ -7,7 +7,7 @@
 // The router injects the provider id as ?callback= (regex capture), so this
 // module's only handler is GET.
 
-import { connectConfig, stateSecret, workerOrigin } from './social.js';
+import { socialConfigFromEnv, stateSecret, workerOrigin } from './social.js';
 import { connectFailureReason, createRegistry, getProvider, socialStore, verifyOAuthState, type ProviderId } from '../src/social/index.js';
 
 const PROVIDERS: ProviderId[] = ['tiktok', 'youtube', 'instagram', 'threads', 'pinterest', 'facebook'];
@@ -65,7 +65,7 @@ export async function GET(request: Request): Promise<Response> {
     return bounce('expired');
   }
 
-  const cfg = connectConfig(payload.sub);
+  const cfg = socialConfigFromEnv();
   const registry = createRegistry(cfg);
   const redirectUri = `${workerOrigin(request)}/api/social/callback/${provider}`;
 

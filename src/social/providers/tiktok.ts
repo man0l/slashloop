@@ -19,9 +19,10 @@ import type { AccountProfile, AuthTokenDetails, MetricsContext, PendingCheck, Po
 
 const API = 'https://open.tiktokapis.com/v2';
 
-/** Marks the stored refresh token of an account connected through the Sandbox
- *  app: TikTok only refreshes a token with the client that issued it. */
-const SANDBOX_PREFIX = 'sandbox:';
+/** The live app's client key (public: it is in every consent URL). TikTok has
+ *  not approved video.list for it yet, and asking for an unapproved scope
+ *  breaks the connect. Delete this check once it is approved. */
+const LIVE_CLIENT_KEY = 'awhfsnzcoy8du3vx';
 
 /** The id is an int64 — JSON.parse would round it, so it is read off the raw
  *  text. The misspelling is TikTok's. */
@@ -83,9 +84,7 @@ export class TikTokProvider implements SocialProvider {
   async generateAuthUrl(cfg: SocialConfig, redirectUri: string, state: string): Promise<string> {
     const key = cfg.tiktok?.clientId;
     if (!key) throw new BadBodyError('TikTok app is not configured');
-    // video.list (post stats) is only grantable on the Sandbox app until TikTok
-    // approves it; the live app must not ask for it before that.
-    const scopes = cfg.tiktok?.sandbox ? [...this.scopes, 'video.list'] : this.scopes;
+    const scopes = key === LIVE_CLIENT_KEY ? this.scopes : [...this.scopes, 'video.list'];
     const params = new URLSearchParams({
       client_key: key,
       redirect_uri: redirectUri,
@@ -113,17 +112,11 @@ export class TikTokProvider implements SocialProvider {
       code_verifier: verifier || code,
       redirect_uri: redirectUri,
     });
-    if (cfg.tiktok?.sandbox && token.refresh_token) token.refresh_token = SANDBOX_PREFIX + token.refresh_token;
     return this.withUserInfo(token);
   }
 
   async refreshToken(cfg: SocialConfig, refreshToken: string): Promise<AuthTokenDetails> {
-    const sandbox = refreshToken.startsWith(SANDBOX_PREFIX);
-    const token = await this.tokenRequest(sandbox ? { tiktok: cfg.tiktokSandbox } : cfg, {
-      grant_type: 'refresh_token',
-      refresh_token: sandbox ? refreshToken.slice(SANDBOX_PREFIX.length) : refreshToken,
-    });
-    if (sandbox && token.refresh_token) token.refresh_token = SANDBOX_PREFIX + token.refresh_token;
+    const token = await this.tokenRequest(cfg, { grant_type: 'refresh_token', refresh_token: refreshToken });
     return this.withUserInfo(token);
   }
 

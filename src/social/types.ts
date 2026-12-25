@@ -183,11 +183,7 @@ export interface MetricsContext {
 }
 
 export interface SocialConfig {
-  /** `sandbox` = the review build's credentials (see tiktokSandbox): the
-   *  connect also asks for video.list. */
-  tiktok?: { clientId: string; clientSecret: string; sandbox?: boolean };
-  /** TikTok Sandbox app: refreshes the accounts connected through it. */
-  tiktokSandbox?: { clientId: string; clientSecret: string };
+  tiktok?: { clientId: string; clientSecret: string };
   youtube?: { clientId: string; clientSecret: string };
   instagram?: { clientId: string; clientSecret: string; graphVersion?: string };
   threads?: { clientId: string; clientSecret: string };
