@@ -78,3 +78,19 @@ export async function managedOwnerIds(userId: string): Promise<string[]> {
   const users = await db.user.findMany({ where: { email: { in: emails } }, select: { id: true } });
   return users.map((u) => u.id);
 }
+
+/**
+ * True when the caller signs in with an invited email: some workspace owned by
+ * someone else lists them as a member. Only these callers can narrow the
+ * calendar to their own connected accounts (GET /api/social/posts
+ * ?accounts=mine, SLA-2003); an owner's feed is never narrowed.
+ */
+export async function isInvitedMember(userId: string, email: string | null | undefined): Promise<boolean> {
+  const normalized = email?.trim().toLowerCase();
+  if (!normalized) return false;
+  const shared = await db.workspace.findMany({
+    where: { members: { some: { email: normalized } } },
+    select: { ownerId: true },
+  });
+  return shared.some((w) => !!w.ownerId && w.ownerId !== userId);
+}
