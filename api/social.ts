@@ -18,7 +18,7 @@ import { verifySupabaseJwt } from '../remote/auth.js';
 import { parseStoredTags, laneAndPrimary } from '../src/social/rotation.js';
 import { trialEligibility } from '../src/social/trial-reels.js';
 import { corsHeaders, corsPreflight } from '../src/lib/cors.js';
-import { COMMENT_DM_SCOPES, type InstagramProvider } from '../src/social/providers/instagram.js';
+import { COMMENT_DM_SCOPES, isIosUserAgent, type InstagramProvider } from '../src/social/providers/instagram.js';
 import { signOAuthState, socialStore, getProvider, visibleOwnerIds, managedOwnerIds, createRegistry, type SocialConfig, type ProviderId } from '../src/social/index.js';
 
 const PROVIDERS: ProviderId[] = ['tiktok', 'youtube', 'instagram', 'threads', 'pinterest', 'facebook'];
@@ -188,8 +188,11 @@ export async function POST(request: Request): Promise<Response> {
   const state = await signOAuthState(stateSecret(), claims.sub);
   const redirectUri = `${workerOrigin(request)}/api/social/callback/${provider}`;
   const wantsCommentDm = provider === 'instagram' && new URL(request.url).searchParams.get('features') === 'comment_dm';
-  const url = wantsCommentDm
-    ? await (providerImpl as InstagramProvider).generateAuthUrl(cfg, redirectUri, state, { extraScopes: COMMENT_DM_SCOPES })
+  const url = provider === 'instagram'
+    ? await (providerImpl as InstagramProvider).generateAuthUrl(cfg, redirectUri, state, {
+        extraScopes: wantsCommentDm ? COMMENT_DM_SCOPES : undefined,
+        forceReauth: !isIosUserAgent(request.headers.get('user-agent')),
+      })
     : await providerImpl.generateAuthUrl(cfg, redirectUri, state);
   return json(200, { url }, request);
 }

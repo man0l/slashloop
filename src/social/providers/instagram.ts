@@ -46,6 +46,13 @@ const ALT_TEXT_MAX = 1000;
  *  for messaging access. */
 export const COMMENT_DM_SCOPES = ['instagram_business_manage_comments', 'instagram_business_manage_messages'];
 
+/** iPhone / iPod / iPad (classic UA) browsers, where the connect link must not
+ *  carry force_reauth (see generateAuthUrl). iPadOS in desktop mode sends a Mac
+ *  UA and gets Instagram's desktop login, which works, so it is left out. */
+export function isIosUserAgent(ua: string | null | undefined): boolean {
+  return /\b(iPhone|iPod|iPad)\b/.test(ua ?? '');
+}
+
 /** Meta's cap on a Private Reply's text (Instagram messaging text limit). */
 export const PRIVATE_REPLY_MAX = 1000;
 
@@ -224,7 +231,12 @@ export class InstagramProvider implements SocialProvider {
     return status >= 500 ? 'retry' : status >= 400 ? 'bad-body' : undefined;
   };
 
-  async generateAuthUrl(cfg: SocialConfig, redirectUri: string, state: string, options: { extraScopes?: string[] } = {}): Promise<string> {
+  async generateAuthUrl(
+    cfg: SocialConfig,
+    redirectUri: string,
+    state: string,
+    options: { extraScopes?: string[]; forceReauth?: boolean } = {},
+  ): Promise<string> {
     this.configure(cfg);
     if (!this.clientId) throw new BadBodyError('Instagram app is not configured');
     const scopes = [...new Set([...this.scopes, ...(options.extraScopes ?? [])])];
@@ -234,10 +246,13 @@ export class InstagramProvider implements SocialProvider {
       state,
       response_type: 'code',
       scope: scopes.join(','),
-      // Always show the account picker so a creator who is logged into the
-      // wrong Instagram account can switch instead of silently reconnecting it.
-      force_reauth: 'true',
     });
+    // Show the account picker so a creator who is logged into the wrong
+    // Instagram account can switch instead of silently reconnecting it.
+    // Off on iOS (SLA-1999): there Instagram sends force_reauth through its
+    // mobile /accounts/login/?force_authentication page, which renders blank
+    // in iPhone Safari and never reaches our callback.
+    if (options.forceReauth ?? true) params.set('force_reauth', 'true');
     return `${AUTH}?${params.toString()}`;
   }
 

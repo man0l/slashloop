@@ -8,7 +8,7 @@ import { assertPublicHttpUrl, extractMessage } from './fetch.js';
 import { BadBodyError, classifyHttpError, connectFailureReason, RefreshTokenError } from './errors.js';
 import { TikTokProvider } from './providers/tiktok.js';
 import { YouTubeProvider, youtubeTitleFromCaption } from './providers/youtube.js';
-import { InstagramProvider } from './providers/instagram.js';
+import { InstagramProvider, isIosUserAgent } from './providers/instagram.js';
 import { ThreadsProvider } from './providers/threads.js';
 import { PinterestProvider } from './providers/pinterest.js';
 import { mediaWithScrubbedUrl, nextScrubItem } from './scrub.js';
@@ -206,6 +206,26 @@ describe('instagram provider', () => {
     expect(url).toContain('scope=instagram_business_basic%2Cinstagram_business_content_publish%2Cinstagram_business_manage_insights');
     expect(url).toContain('response_type=code');
     expect(url).toContain('state=ST');
+    expect(url).toContain('force_reauth=true');
+  });
+
+  test('generateAuthUrl drops force_reauth when asked (iOS Safari blank login, SLA-1999)', async () => {
+    const url = await provider.generateAuthUrl(
+      { instagram: { clientId: 'IG_APP_ID', clientSecret: 'CS' } },
+      'https://mcp.slashloop.dev/api/social/callback/instagram',
+      'ST',
+      { forceReauth: false },
+    );
+    expect(url).not.toContain('force_reauth');
+    expect(url).toContain('client_id=IG_APP_ID');
+  });
+
+  test('isIosUserAgent matches iPhone/iPad/iPod only', () => {
+    expect(isIosUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1')).toBe(true);
+    expect(isIosUserAgent('Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15')).toBe(true);
+    expect(isIosUserAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15')).toBe(false);
+    expect(isIosUserAgent('Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile Safari/537.36')).toBe(false);
+    expect(isIosUserAgent(null)).toBe(false);
   });
 
   test('authenticate names the failing step and keeps the raw Meta error for logs', async () => {
