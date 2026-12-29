@@ -11,6 +11,8 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { setActiveClient } from '../store.js';
 import { UploadError } from '../social/media-upload.js';
 import { setPostThumbnail } from '../social/thumbnail.js';
+import { groupRows } from '../social/posting.js';
+import type { SocialPostRow } from '../social/types.js';
 import { defaultSocialDeps, registerSocialTools, type SocialToolDeps } from './social.js';
 
 const NOW_MS = Date.parse('2026-11-01T00:00:00Z');
@@ -443,6 +445,22 @@ describe('posted manually (SLA-1787)', () => {
     expect(rowsOf(body.groupId).map((r) => r.state)).toEqual(['MANUAL', 'MANUAL']);
     const listed = await call('list_social_posts', { from: '2026-11-03T00:00:00Z', state: ['posted_manually'] });
     expect(listed.body.posts.map((g: { groupId: string; state: string }) => [g.groupId, g.state])).toEqual([[body.groupId, 'posted_manually']]);
+  });
+
+  test('a planned manual post is unposted until it is marked posted, even without a link (SLA-2003)', async () => {
+    const groupId = (await call('create_social_post', { integrationIds: ['tt-a', 'ig-a'], content: 'by hand', media: [IMG], publishAt: FUTURE, manual: true })).body.groupId;
+    const full = () => db.query('SELECT * FROM social_posts WHERE group_id = ? ORDER BY id').all(groupId) as SocialPostRow[];
+    const unposted = async () => {
+      const [group] = groupRows(full());
+      return group!.posts.map((p) => [p.provider, Boolean(p.unposted)]).sort();
+    };
+    expect(await unposted()).toEqual([['instagram', true], ['tiktok', true]]);
+    // Mark only the TikTok one, with no link: it is posted, the Instagram one still waits.
+    const tiktok = full().find((r) => r.provider === 'tiktok')!;
+    expect((await call('mark_social_post_manual', { groupId, postId: tiktok.id })).isError).toBe(false);
+    expect(await unposted()).toEqual([['instagram', true], ['tiktok', false]]);
+    // A marked row has gone out: it no longer goes back to the auto-poster.
+    expect(full().find((r) => r.provider === 'tiktok')!.published_at).toBeGreaterThan(0);
   });
 
   test('manual skips platform checks, accepts a past time, and needs publishAt', async () => {

@@ -41,6 +41,10 @@ export interface CalendarGroup {
     /** The platform confirmed the post deleted (the row stays until the user deletes it). */
     deleted?: true;
     deletedAt?: number;
+    /** MANUAL posts the user plans to post by hand and hasn't yet: no link,
+     *  no platform id, never marked posted (SLA-2003). The phone app lists
+     *  these under "To post" instead of "Posted". */
+    unposted?: true;
     /** MANUAL posts without a link: the account's post that is most likely
      *  this one — the user confirms or rejects it (suggestions.ts). */
     suggestion?: { url: string; publishedAt: number; text: string };
@@ -92,6 +96,7 @@ export function groupRows(rows: SocialPostRow[]): CalendarGroup[] {
       error: row.error ?? null,
       ...(row.provider === 'instagram' && wantsTrialReel(safeSettings(row.settings)) ? { trialReel: true as const } : {}),
       ...(row.deleted_at ? { deleted: true as const, deletedAt: row.deleted_at } : {}),
+      ...(isUnpostedManual(row) ? { unposted: true as const } : {}),
       ...suggestionOf(row),
       ...(row.metrics_synced_at
         ? {
@@ -123,6 +128,12 @@ export function groupRows(rows: SocialPostRow[]): CalendarGroup[] {
     else if (group.posts.every((p) => p.state === 'PUBLISHED' || p.state === 'MANUAL')) group.state = 'published';
   }
   return [...byGroup.values()];
+}
+
+/** Planned by hand, not posted yet: a "Mark posted" sets published_at even
+ *  without a link (store.markGroupManual), the lookup sets release_id. */
+export function isUnpostedManual(row: Pick<SocialPostRow, 'state' | 'release_id' | 'release_url' | 'published_at'>): boolean {
+  return row.state === 'MANUAL' && !row.release_id && !row.release_url && row.published_at == null;
 }
 
 function suggestionOf(row: SocialPostRow): { suggestion?: { url: string; publishedAt: number; text: string } } {
@@ -359,14 +370,10 @@ export async function markManualVisible(owners: string[], target: { groupId?: st
 
 // ── manual → auto, and the group's accounts (SLA-1956) ──────────────────────
 
-/** A MANUAL row the user has not posted yet — no link, no platform id. */
-function unpostedManual(row: SocialPostRow): boolean {
-  return row.state === 'MANUAL' && !row.release_id && !row.release_url;
-}
 
 /** Rows an account change may delete: nothing that went out or is going out. */
 function removable(row: SocialPostRow): boolean {
-  return ['QUEUE', 'ERROR', 'DRAFT', 'SCRUB'].includes(row.state) || unpostedManual(row);
+  return ['QUEUE', 'ERROR', 'DRAFT', 'SCRUB'].includes(row.state) || isUnpostedManual(row);
 }
 
 type Skipped = Array<{ provider: string; message: string }>;
@@ -397,7 +404,7 @@ export type AutomateResult =
 export async function automateVisible(owners: string[], groupId: string, publishDate: number, stripMetadata = false): Promise<AutomateResult> {
   const rows = (await Promise.all(owners.map((ownerId) => socialStore.listGroupRows(ownerId, { groupId })))).flat();
   if (!rows.length) return { ok: false, status: 404, error: 'not_found' };
-  const candidates = rows.filter(unpostedManual);
+  const candidates = rows.filter(isUnpostedManual);
   if (!candidates.length) return { ok: false, status: 422, error: 'nothing_to_automate' };
 
   const healthy = new Map((await visibleIntegrations(owners, true)).map((i) => [i.id, i]));
