@@ -1,4 +1,4 @@
-// video.list: post stats, who is asked for the scope, and drafts posted from the app.
+// video.list: post stats, the scope request, and drafts posted from the app.
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -25,10 +25,9 @@ function stub(reply: (url: URL) => Response) {
 const live = { tiktok: { clientId: 'live', clientSecret: 's' } };
 
 describe('TikTok video.list', () => {
-  test('the live app does not ask for video.list before it is approved', async () => {
-    const scope = async (clientId: string) => new URL(await provider.generateAuthUrl({ tiktok: { clientId, clientSecret: 's' } }, 'https://x/cb', 's')).searchParams.get('scope');
-    expect(await scope('awhfsnzcoy8du3vx')).toBe('user.info.basic,video.upload');
-    expect(await scope('sandbox-key')).toBe('user.info.basic,video.upload,video.list');
+  test('the consent page asks for video.list', async () => {
+    const url = new URL(await provider.generateAuthUrl(live, 'https://x/cb', 's'));
+    expect(url.searchParams.get('scope')).toBe('user.info.basic,video.upload,video.list');
   });
 
   test('reads counters, a missing video is gone, a draft or missing scope is unavailable', async () => {
