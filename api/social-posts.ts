@@ -1,6 +1,10 @@
 // /api/social/posts — scheduled submissions.
 //
 //   GET    /api/social/posts?from=&to=   → groups in the epoch range (calendar feed)
+//          &accounts=mine narrows an invited member's feed to the accounts
+//          they connected (SLA-2003); owners always get the full feed.
+//          The reply's accountsFilter says whether narrowing is available
+//          to this caller and whether it was applied.
 //   POST   /api/social/posts             → create a submission: one row per platform
 //   PATCH  /api/social/posts?id=<group>  → reschedule a group (409 while PROCESSING;
 //          400 time_in_past before now + 4 min, src/social/publish-window.ts);
@@ -26,11 +30,11 @@
 
 import { verifySupabaseJwt } from '../remote/auth.js';
 import { corsHeaders, corsPreflight } from '../src/lib/cors.js';
-import { socialStore, visibleOwnerIds, type MediaContent } from '../src/social/index.js';
+import { socialStore, visibleOwnerIds, isInvitedMember, type MediaContent } from '../src/social/index.js';
 import { socialConfigFromEnv } from './social.js';
 import { setPostThumbnail } from '../src/social/thumbnail.js';
 import { answerSuggestion } from '../src/social/suggestions.js';
-import { applyToOwners, automateVisible, createPost, deleteVisible, listCalendar, markManualVisible, setAccountsVisible, setTrialReelVisible, type CreatePostInput } from '../src/social/posting.js';
+import { applyToOwners, automateVisible, createPost, deleteVisible, listCalendar, markManualVisible, onlyAccounts, setAccountsVisible, setTrialReelVisible, type CreatePostInput } from '../src/social/posting.js';
 import type { GroupWriteResult } from '../src/social/store.js';
 import { publishDateProblem } from '../src/social/publish-window.js';
 
@@ -65,8 +69,12 @@ export async function GET(request: Request): Promise<Response> {
     return json(400, { error: 'invalid_range' }, request);
   }
 
-  const owners = await visibleOwnerIds(claims.sub, claims.email);
-  return json(200, await listCalendar(owners, from, to), request);
+  const [owners, invited] = await Promise.all([visibleOwnerIds(claims.sub, claims.email), isInvitedMember(claims.sub, claims.email)]);
+  const calendar = await listCalendar(owners, from, to);
+  const applied = invited && url.searchParams.get('accounts') === 'mine';
+  if (!applied) return json(200, { ...calendar, accountsFilter: { available: invited, applied: false } }, request);
+  const mine = await socialStore.listAllIntegrationsForOwner(claims.sub);
+  return json(200, { ...onlyAccounts(calendar, new Set(mine.map((i) => i.id))), accountsFilter: { available: true, applied: true } }, request);
 }
 
 // ── create ──────────────────────────────────────────────────────────────────

@@ -39,7 +39,7 @@ mock.module('../db.js', () => ({
   },
 }));
 
-const { visibleOwnerIds } = await import('./visibility.js');
+const { visibleOwnerIds, isInvitedMember } = await import('./visibility.js');
 
 beforeEach(() => {
   sharedWithMe = [];
@@ -79,5 +79,24 @@ describe('visibleOwnerIds', () => {
     // …and the inviter now resolves them as a teammate.
     teammateEmails = ['mate@x.co'];
     expect(await visibleOwnerIds('u1', 'owner@acme.io')).toEqual(['u1', 'u9']);
+  });
+});
+
+describe('isInvitedMember (SLA-2003)', () => {
+  test('a member of someone else\'s workspace is invited', async () => {
+    sharedWithMe = [{ ownerId: 'owner1' }];
+    expect(await isInvitedMember('u2', 'Mate@X.co')).toBe(true);
+  });
+
+  test('an owner listed in their own workspace, or nobody, is not invited', async () => {
+    sharedWithMe = [{ ownerId: 'u1' }, { ownerId: null }];
+    expect(await isInvitedMember('u1', 'owner@acme.io')).toBe(false);
+    sharedWithMe = [];
+    expect(await isInvitedMember('u1', 'solo@x.co')).toBe(false);
+  });
+
+  test('no email claim is never invited, with zero queries', async () => {
+    expect(await isInvitedMember('u1', undefined)).toBe(false);
+    expect(calls).toEqual([]);
   });
 });

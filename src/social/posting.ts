@@ -118,16 +118,20 @@ export function groupRows(rows: SocialPostRow[]): CalendarGroup[] {
     });
   }
 
-  for (const group of byGroup.values()) {
-    if (group.posts.every((p) => p.state === 'DRAFT')) group.state = 'draft';
-    else if (group.posts.every((p) => p.state === 'SCRUB')) group.state = 'scrubbing';
-    else if (group.posts.every((p) => p.state === 'MANUAL')) group.state = 'posted_manually';
-    else if (group.posts.some((p) => p.state === 'PROCESSING')) group.state = 'processing';
-    else if (group.posts.some((p) => p.state === 'ERROR')) group.state = 'error';
-    // A group posted partly by the engine, partly by hand, is out everywhere.
-    else if (group.posts.every((p) => p.state === 'PUBLISHED' || p.state === 'MANUAL')) group.state = 'published';
-  }
+  for (const group of byGroup.values()) group.state = groupState(group.posts);
   return [...byGroup.values()];
+}
+
+/** Aggregate state of a group's posts (see CalendarGroup.state). */
+function groupState(posts: CalendarGroup['posts']): CalendarGroup['state'] {
+  if (posts.every((p) => p.state === 'DRAFT')) return 'draft';
+  if (posts.every((p) => p.state === 'SCRUB')) return 'scrubbing';
+  if (posts.every((p) => p.state === 'MANUAL')) return 'posted_manually';
+  if (posts.some((p) => p.state === 'PROCESSING')) return 'processing';
+  if (posts.some((p) => p.state === 'ERROR')) return 'error';
+  // A group posted partly by the engine, partly by hand, is out everywhere.
+  if (posts.every((p) => p.state === 'PUBLISHED' || p.state === 'MANUAL')) return 'published';
+  return 'queued';
 }
 
 /** Planned by hand, not posted yet: a "Mark posted" sets published_at even
@@ -176,6 +180,19 @@ export async function listCalendar(owners: string[], from: number, to: number): 
     Promise.all(owners.map((ownerId) => socialStore.listDrafts(ownerId))),
   ]);
   return { groups: groupRows(rows.flat()), drafts: groupRows(drafts.flat()) };
+}
+
+/** Narrow a calendar to posts on the given connected accounts: other posts
+ *  drop out of their group, groups left empty disappear, and each group's
+ *  state is recomputed from the posts it keeps (SLA-2003: an invited
+ *  account sees only the accounts it connected). */
+export function onlyAccounts<T extends { groups: CalendarGroup[]; drafts: CalendarGroup[] }>(calendar: T, accountIds: ReadonlySet<string>): T {
+  const narrow = (groups: CalendarGroup[]) =>
+    groups.flatMap((g) => {
+      const posts = g.posts.filter((p) => accountIds.has(p.account.id));
+      return posts.length ? [{ ...g, posts, state: groupState(posts) }] : [];
+    });
+  return { ...calendar, groups: narrow(calendar.groups), drafts: narrow(calendar.drafts) };
 }
 
 // ── integrations ────────────────────────────────────────────────────────────
