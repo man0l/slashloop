@@ -19,11 +19,6 @@ import type { AccountProfile, AuthTokenDetails, MetricsContext, PendingCheck, Po
 
 const API = 'https://open.tiktokapis.com/v2';
 
-/** The live app's client key (public: it is in every consent URL). TikTok has
- *  not approved video.list for it yet, and asking for an unapproved scope
- *  breaks the connect. Delete this check once it is approved. */
-const LIVE_CLIENT_KEY = 'awhfsnzcoy8du3vx';
-
 /** The id is an int64 — JSON.parse would round it, so it is read off the raw
  *  text. The misspelling is TikTok's. */
 export function publicPostId(body: string): string | null {
@@ -51,7 +46,9 @@ export class TikTokProvider implements SocialProvider {
   name = 'TikTok';
   // Drafts-only: uploads land in the creator's TikTok inbox for review —
   // Direct Post is deliberately off (no video.publish scope requested).
-  scopes = ['user.info.basic', 'video.upload'];
+  // video.list reads the post stats; accounts connected before it was
+  // requested must reconnect to grant it (a token refresh never adds a scope).
+  scopes = ['user.info.basic', 'video.upload', 'video.list'];
 
   /** Chunk rules: TikTok accepts a single chunk up to 64MB; bigger files go
    *  out as 10MB chunks with the remainder riding in the final PUT. */
@@ -89,13 +86,12 @@ export class TikTokProvider implements SocialProvider {
   async generateAuthUrl(cfg: SocialConfig, redirectUri: string, state: string): Promise<string> {
     const key = cfg.tiktok?.clientId;
     if (!key) throw new BadBodyError('TikTok app is not configured');
-    const scopes = key === LIVE_CLIENT_KEY ? this.scopes : [...this.scopes, 'video.list'];
     const params = new URLSearchParams({
       client_key: key,
       redirect_uri: redirectUri,
       state,
       response_type: 'code',
-      scope: scopes.join(','),
+      scope: this.scopes.join(','),
       // TikTok's web flow uses `state` as the code_verifier at exchange time
       // (no S256 challenge) — mirror of the behavior proven against the live
       // API; the token exchange below always sends code_verifier=state.
