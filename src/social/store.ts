@@ -640,6 +640,7 @@ export async function markGroupManual(
     {
       sql: `UPDATE social_posts
             SET state = 'MANUAL', release_url = ${releaseUrl}, error = NULL, pending_data = NULL,
+                published_at = COALESCE(published_at, ?3),
                 publish_date = CASE WHEN publish_date = 0 THEN ?3 ELSE publish_date END, updated_at = ?3,
                 metrics_next_at = NULL, metrics_error = NULL
             WHERE ${scope} AND owner_id = ?2 AND state IN ${MANUAL_SOURCE_STATES}
@@ -651,9 +652,10 @@ export async function markGroupManual(
   return { marked: processing > 0 ? 0 : (results[1] ?? []).length, processing };
 }
 
-/** A MANUAL row the user has not posted yet (no link, no platform id): it
- *  may still go back to the auto-poster or be dropped from its group. */
-const UNPOSTED_MANUAL = "(state = 'MANUAL' AND release_id IS NULL AND (release_url IS NULL OR release_url = ''))";
+/** A MANUAL row the user has not posted yet (no link, no platform id, never
+ *  marked posted — markGroupManual stamps published_at): it may still go back
+ *  to the auto-poster or be dropped from its group. */
+const UNPOSTED_MANUAL = "(state = 'MANUAL' AND release_id IS NULL AND (release_url IS NULL OR release_url = '') AND published_at IS NULL)";
 
 /** Manual → auto (SLA-1956): the listed MANUAL rows the user has not posted
  *  yet become QUEUE (or SCRUB, marking their media) at `publishDate`, so the
