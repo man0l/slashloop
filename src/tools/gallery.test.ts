@@ -487,3 +487,121 @@ describe('edit wizard: omitted vs explicit blank (SLA-458)', () => {
     expect(wrap.dataset.slides).toBe('3');
   });
 });
+
+// ── SLA-2001: covers and videos preload through one bounded queue ──────────
+//
+// The old loader fired a resources/read per cover as soon as its card
+// intersected; in an auto-resized host iframe that is every card on the page at
+// once, the tail timed out, and nothing retried. These tests run the queue the
+// browser actually receives (sliced out of the served script).
+describe('gallery asset preloader', () => {
+  const served = () => {
+    const html = renderGallery(
+      Array.from({ length: 24 }, (_, i) => fakeCard({ id: `vid-${i}`, index: i + 1 })), undefined, {},
+    );
+    return html.match(/<script>([\s\S]*)<\/script>/)![1]!;
+  };
+  type Job = { key: string; video: boolean; run: () => unknown };
+  type Queue = {
+    add(lane: 'hi' | 'lo', job: Job): boolean; front(job: Job): void;
+    reset(): void; remove(key: string): void; size(): number;
+  };
+  const makeQueue = (limit: number): Queue => {
+    const script = served();
+    const src = script.slice(script.indexOf('// ASSET_QUEUE_START'), script.indexOf('// ASSET_QUEUE_END'));
+    expect(src).toContain('function createAssetQueue');
+    return new Function(src + '; return createAssetQueue;')()(limit);
+  };
+  const deferred = () => {
+    let resolve!: () => void, reject!: (e: Error) => void;
+    const promise = new Promise<void>((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  };
+  const tick = () => new Promise(r => setTimeout(r, 0));
+
+  test('never runs more than the limit at once, however many covers a page has', async () => {
+    const q = makeQueue(4);
+    const pending: Array<ReturnType<typeof deferred>> = [];
+    let live = 0, peak = 0, finished = 0;
+    for (let i = 0; i < 24; i++) {
+      q.add('hi', { key: `c:${i}`, video: false, run: () => {
+        live++; peak = Math.max(peak, live);
+        const d = deferred(); pending.push(d);
+        return d.promise.then(() => { live--; finished++; });
+      } });
+    }
+    expect(pending.length).toBe(4);
+    while (finished < 24) { pending.shift()!.resolve(); await tick(); }
+    expect(peak).toBe(4);
+    expect(q.size()).toBe(0);
+  });
+
+  test('a failed job frees its slot instead of stalling the queue', async () => {
+    const q = makeQueue(1);
+    const ran: string[] = [];
+    q.add('hi', { key: 'a', video: false, run: () => { ran.push('a'); return Promise.reject(new Error('timed out')); } });
+    q.add('hi', { key: 'b', video: false, run: () => { ran.push('b'); throw new Error('sync throw'); } });
+    q.add('hi', { key: 'c', video: false, run: () => { ran.push('c'); return null; } });
+    await tick(); await tick(); await tick();
+    expect(ran).toEqual(['a', 'b', 'c']);
+  });
+
+  test('current-page covers beat prefetch work; only one video loads at a time', async () => {
+    const q = makeQueue(2);
+    const started: string[] = [];
+    const gates: Record<string, ReturnType<typeof deferred>> = {};
+    const job = (key: string, video = false): Job => ({ key, video, run: () => {
+      started.push(key); gates[key] = deferred(); return gates[key]!.promise;
+    } });
+    q.add('lo', job('v:1', true));
+    // v:1 took a slot immediately (queue was empty); now block the other slot.
+    q.add('hi', job('c:1'));
+    q.add('lo', job('v:2', true));
+    q.add('lo', job('c:next'));
+    q.add('hi', job('c:2'));
+    expect(started).toEqual(['v:1', 'c:1']);
+    gates['c:1']!.resolve(); await tick();
+    expect(started).toEqual(['v:1', 'c:1', 'c:2']); // hi before lo
+    gates['c:2']!.resolve(); await tick();
+    // v:2 is next in lo but a video is already running — c:next jumps it.
+    expect(started).toEqual(['v:1', 'c:1', 'c:2', 'c:next']);
+    gates['v:1']!.resolve(); await tick();
+    expect(started.at(-1)).toBe('v:2');
+  });
+
+  test('dedupes by key, and reset/remove/front re-plan queued work only', async () => {
+    const q = makeQueue(1);
+    const started: string[] = [];
+    const gate = deferred();
+    const job = (key: string): Job => ({ key, video: false, run: () => { started.push(key); return key === 'busy' ? gate.promise : null; } });
+    q.add('hi', job('busy'));
+    expect(q.add('hi', job('busy'))).toBe(false); // running counts as present
+    q.add('lo', job('old-page'));
+    q.add('lo', job('dropped'));
+    q.reset();                       // page changed: queued work is re-planned
+    q.add('lo', job('x'));
+    q.add('lo', job('y'));
+    q.add('lo', job('gone'));
+    q.remove('gone');
+    q.front(job('y'));               // intent: y jumps ahead of x
+    gate.resolve(); await tick(); await tick(); await tick();
+    expect(started).toEqual(['busy', 'y', 'x']);
+  });
+
+  test('wiring: covers retry, carry a cover deadline, and prefetch stays bounded', () => {
+    const script = served();
+    // The no-retry IntersectionObserver loader is gone.
+    expect(script).not.toContain('io.unobserve');
+    expect(script).toContain('MCP.readResource(uri, COVER_TIMEOUT_MS)');
+    expect(script).toContain('MCP.readResource(uri, VIDEO_TIMEOUT_MS)');
+    expect(script).toContain('tries >= COVER_RETRIES');
+    expect(script).toMatch(/VIDEO_PREFETCH_BUDGET = \d+/);
+    expect(script).toContain('navigator.connection.saveData');
+    // Every page change re-plans around the shown page and its neighbours.
+    expect(script).toContain('preloadPage(true)');
+    expect(script).toContain('next: matched.slice(end, end + ps)');
+    // A background prefetch must not strip the ▶ overlay off a hidden player.
+    const load = script.slice(script.indexOf('function loadViaHost'), script.indexOf('function attachPlayOverlay'));
+    expect(load).not.toContain('removeOverlay(v)');
+  });
+});

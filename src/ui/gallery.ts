@@ -605,6 +605,11 @@ ${cards.length ? toolbarHtml(filters) : ''}
   if (!grid || !outlierEl) return;
 
   var page = 0;
+  // The page window apply() last showed, plus its neighbours — what the asset
+  // preloader (further down) warms. Declared here, not next to the loader,
+  // because apply() runs before the rest of this IIFE has executed.
+  var pageWindow = { current: [], next: [], prev: [] };
+  var hostMedia = false;
 
   function pageSize() {
     var d = (densityEl && densityEl.value) || 'medium';
@@ -719,6 +724,15 @@ ${cards.length ? toolbarHtml(filters) : ''}
       grid.appendChild(card);
     });
     rest.forEach(function (card) { grid.appendChild(card); });
+
+    pageWindow = {
+      current: matched.slice(start, end),
+      next: matched.slice(end, end + ps),
+      prev: start > 0 ? matched.slice(Math.max(0, start - ps), start) : [],
+    };
+    // A page/filter change is a fresh look: covers that exhausted their
+    // retries on an earlier visit get another go.
+    preloadPage(true);
 
     var shown = matched.length === 0 ? 0 : Math.min(end, matched.length) - start;
     var from = matched.length === 0 ? 0 : start + 1;
@@ -1308,7 +1322,7 @@ ${cards.length ? toolbarHtml(filters) : ''}
     return {
       ready: ready,
       canReadResources: function () { return canRead; },
-      readResource: function (uri) { return request('resources/read', { uri: uri }); },
+      readResource: function (uri, timeoutMs) { return request('resources/read', { uri: uri }, timeoutMs); },
     };
   })();
 
@@ -1334,13 +1348,16 @@ ${cards.length ? toolbarHtml(filters) : ''}
     var uri = v.dataset.videoUri;
     if (!uri || !MCP.canReadResources()) return Promise.resolve(false);
     v.dataset.hostLoading = '1';
-    v._hostPromise = MCP.readResource(uri).then(function (res) {
+    // MP4 blobs ride base64 over postMessage — far slower than a cover, so
+    // they get their own, longer deadline. The overlay is NOT removed here:
+    // a background prefetch must leave the cover + ▶ in place (the player is
+    // hidden until it plays), and the 'play' listener removes it on play.
+    v._hostPromise = MCP.readResource(uri, VIDEO_TIMEOUT_MS).then(function (res) {
       var url = resourceObjectUrl(res);
       if (!url) throw new Error('resource read returned no blob');
       v.src = url;
       v.dataset.hostLoaded = '1';
       v.dataset.hostLoading = '0';
-      removeOverlay(v);
       return true;
     }).catch(function (err) {
       v.dataset.hostLoading = '0';
@@ -1382,42 +1399,258 @@ ${cards.length ? toolbarHtml(filters) : ''}
     wrap.appendChild(o);
   }
 
-  /** Swap covers to blob reads as their cards scroll into view. */
-  function setupCoverLoader() {
-    var els = grid.querySelectorAll('[data-cover-uri]');
-    if (!els.length) return;
-    var cache = {};
-    function load(el) {
-      var uri = el.dataset.coverUri;
-      if (!uri || el.dataset.coverState === '1') return;
-      el.dataset.coverState = '1';
-      MCP.readResource(uri).then(function (res) {
-        var url = resourceObjectUrl(res);
-        if (!url) throw new Error('no cover blob');
-        cache[uri] = url;
-        var img = document.createElement('img');
-        img.className = 'thumb';
-        img.alt = '';
-        img.src = url;
-        el.replaceWith(img);
-      }).catch(function () {
-        // Keep whatever was there (direct URL or placeholder).
-        el.dataset.coverState = '0';
-      });
+  // ── Asset preloader (SLA-2001) ──
+  // Why covers went missing past ~10 posts: the old loader fired one
+  // resources/read per cover the moment its card intersected. The host
+  // auto-resizes this iframe to its full content height, so EVERY card on the
+  // page intersects at once — 12–24 concurrent base64 reads through a host
+  // proxy that serialises them. The tail hit the 20s request timeout, and the
+  // observer had already unobserved those cards, so they never retried.
+  //
+  // The pattern now: one bounded, prioritised queue for every host blob read.
+  //   hi — covers on the page being shown (in display order)
+  //   lo — this page's first videos, then next/previous page covers, so
+  //        Prev/Next lands on covers that are already there
+  // Failed covers retry with backoff; a page/filter change resets their tries.
+  // Intent (hover, focus, touch on a card) jumps that card's video to the
+  // front. Video prefetch is capped per render (egress is metered) and skipped
+  // under Save-Data. Outside a host the same window is warmed with plain
+  // browser hints: eager <img> loading and preload="metadata" on videos.
+  var COVER_TIMEOUT_MS = 30000;
+  var VIDEO_TIMEOUT_MS = 120000;
+  var COVER_RETRIES = 3;
+  var VIDEO_PREFETCH_PER_PAGE = 2;
+  var VIDEO_PREFETCH_BUDGET = 6;
+  var videoPrefetched = 0;
+  // Until the host handshake settles we don't know which path media takes;
+  // warming direct URLs that host mode is about to strip would be wasted egress.
+  var mediaModeKnown = false;
+  var saveData = Boolean(navigator.connection && navigator.connection.saveData);
+
+  // ASSET_QUEUE_START
+  /**
+   * Bounded two-lane work queue. Jobs are { key, video, run }, run returning a
+   * promise. At most 'limit' jobs run at once and at most one of them is a
+   * video. reset() drops queued (not running) work so the caller can re-plan
+   * whenever the visible page changes; front() moves a job to the head of hi;
+   * remove() drops one queued job by key.
+   */
+  function createAssetQueue(limit) {
+    var lanes = { hi: [], lo: [] };
+    var running = {};
+    var active = 0;
+    var videoActive = 0;
+    function has(key) {
+      if (running[key]) return true;
+      return lanes.hi.some(function (j) { return j.key === key; })
+        || lanes.lo.some(function (j) { return j.key === key; });
     }
-    if (typeof IntersectionObserver === 'undefined') {
-      Array.prototype.forEach.call(els, load);
+    function take() {
+      var order = [lanes.hi, lanes.lo];
+      for (var l = 0; l < order.length; l++) {
+        var lane = order[l];
+        for (var i = 0; i < lane.length; i++) {
+          if (lane[i].video && videoActive > 0) continue;
+          return lane.splice(i, 1)[0];
+        }
+      }
+      return null;
+    }
+    function pump() {
+      while (active < limit) {
+        var job = take();
+        if (!job) return;
+        active++;
+        if (job.video) videoActive++;
+        running[job.key] = true;
+        (function (j) {
+          var done = function () {
+            active--;
+            if (j.video) videoActive--;
+            delete running[j.key];
+            pump();
+          };
+          var p;
+          try { p = Promise.resolve(j.run()); } catch (err) { p = Promise.reject(err); }
+          p.then(done, done);
+        })(job);
+      }
+    }
+    return {
+      add: function (lane, job) {
+        if (has(job.key)) return false;
+        lanes[lane].push(job);
+        pump();
+        return true;
+      },
+      front: function (job) {
+        if (running[job.key]) return;
+        lanes.hi = lanes.hi.filter(function (j) { return j.key !== job.key; });
+        lanes.lo = lanes.lo.filter(function (j) { return j.key !== job.key; });
+        lanes.hi.unshift(job);
+        pump();
+      },
+      reset: function () { lanes.hi = []; lanes.lo = []; },
+      remove: function (key) {
+        lanes.hi = lanes.hi.filter(function (j) { return j.key !== key; });
+        lanes.lo = lanes.lo.filter(function (j) { return j.key !== key; });
+      },
+      size: function () { return lanes.hi.length + lanes.lo.length + active; },
+    };
+  }
+  // ASSET_QUEUE_END
+
+  var assetQueue = createAssetQueue(4);
+
+  function coverEl(card) {
+    return card.querySelector('.media [data-cover-uri]');
+  }
+
+  function coverJob(card) {
+    var key = 'c:' + card.getAttribute('data-video-id');
+    return {
+      key: key,
+      video: false,
+      run: function () {
+        var el = coverEl(card);
+        if (!el || el.dataset.coverState === 'done') return null;
+        // The direct stored URL already painted (the host honoured
+        // resourceDomains): nothing to fetch over the channel.
+        if (el.tagName === 'IMG' && el.complete && el.naturalWidth > 0) {
+          el.dataset.coverState = 'done';
+          return null;
+        }
+        var uri = el.dataset.coverUri;
+        return MCP.readResource(uri, COVER_TIMEOUT_MS).then(function (res) {
+          var url = resourceObjectUrl(res);
+          if (!url) throw new Error('no cover blob');
+          var img = document.createElement('img');
+          img.className = 'thumb';
+          img.alt = '';
+          img.src = url;
+          img.dataset.coverUri = uri;
+          img.dataset.coverState = 'done';
+          el.replaceWith(img);
+        }).catch(function () {
+          // Keep whatever was there (direct URL or placeholder) and retry with
+          // backoff, but only while the card is still in the page window.
+          var tries = (parseInt(el.dataset.coverTries, 10) || 0) + 1;
+          el.dataset.coverTries = String(tries);
+          if (tries >= COVER_RETRIES) return;
+          setTimeout(function () {
+            if (pageWindow.current.indexOf(card) !== -1) assetQueue.front(coverJob(card));
+            else if (pageWindow.next.indexOf(card) !== -1 || pageWindow.prev.indexOf(card) !== -1) {
+              assetQueue.add('lo', coverJob(card));
+            }
+          }, 500 * Math.pow(2, tries));
+        });
+      },
+    };
+  }
+
+  function wantsCover(card) {
+    var el = coverEl(card);
+    if (!el || el.dataset.coverState === 'done') return false;
+    return (parseInt(el.dataset.coverTries, 10) || 0) < COVER_RETRIES;
+  }
+
+  function hostVideo(card) {
+    var v = card.querySelector('video.player');
+    return v && v.dataset.videoUri && v.dataset.hostLoaded !== '1' ? v : null;
+  }
+
+  function videoJob(v) {
+    return {
+      key: 'v:' + v.id,
+      video: true,
+      run: function () { return loadViaHost(v).catch(function () {}); },
+    };
+  }
+
+  /** Direct-URL warming: browser route, or a host without resource reads. */
+  function warmDirect(cards, withVideo) {
+    var warmed = 0;
+    cards.forEach(function (card) {
+      var img = card.querySelector('.media img.thumb');
+      if (img && img.loading === 'lazy') img.loading = 'eager';
+      if (!withVideo || warmed >= VIDEO_PREFETCH_PER_PAGE || saveData) return;
+      var v = card.querySelector('video.player');
+      if (v && v.getAttribute('src') && v.preload === 'none') {
+        v.preload = 'metadata';
+        warmed++;
+      }
+    });
+  }
+
+  /** Re-plan the queue around the page apply() just showed. */
+  function preloadPage(resetTries) {
+    // apply() runs once before this section has executed; the call at the end
+    // of the section catches that first page up.
+    if (!assetQueue || !mediaModeKnown) return;
+    if (!hostMedia) {
+      warmDirect(pageWindow.current, true);
+      warmDirect(pageWindow.next, false);
+      warmDirect(pageWindow.prev, false);
       return;
     }
-    var io = new IntersectionObserver(function (entries) {
-      entries.forEach(function (en) {
-        if (!en.isIntersecting) return;
-        io.unobserve(en.target);
-        load(en.target);
+    assetQueue.reset();
+    if (resetTries) {
+      pageWindow.current.forEach(function (card) {
+        var el = coverEl(card);
+        if (el && el.dataset.coverState !== 'done') el.dataset.coverTries = '0';
       });
-    }, { rootMargin: '200px' });
-    Array.prototype.forEach.call(els, function (el) { io.observe(el); });
+    }
+    pageWindow.current.forEach(function (card) {
+      if (wantsCover(card)) assetQueue.add('hi', coverJob(card));
+    });
+    if (!saveData) {
+      var queuedVideos = 0;
+      pageWindow.current.forEach(function (card) {
+        if (queuedVideos >= VIDEO_PREFETCH_PER_PAGE || videoPrefetched >= VIDEO_PREFETCH_BUDGET) return;
+        var v = hostVideo(card);
+        if (v && v.dataset.hostLoading !== '1' && assetQueue.add('lo', videoJob(v))) {
+          queuedVideos++;
+          videoPrefetched++;
+        }
+      });
+    }
+    pageWindow.next.concat(pageWindow.prev).forEach(function (card) {
+      if (wantsCover(card)) assetQueue.add('lo', coverJob(card));
+    });
   }
+
+  /**
+   * Hover / focus / touch on a card: that's the next video likely played.
+   * A short dwell filters out a mouse sweeping across the grid, and only the
+   * latest intent stays queued — sweeping 24 cards never queues 24 MP4s.
+   */
+  var intentTimer = null;
+  var intentCard = null;
+  var intentKey = null;
+  function onIntent(e) {
+    var card = e.target && e.target.closest ? e.target.closest('.card') : null;
+    if (!card || card.hidden || card === intentCard || !mediaModeKnown) return;
+    intentCard = card;
+    clearTimeout(intentTimer);
+    intentTimer = setTimeout(function () {
+      if (intentCard !== card) return;
+      if (hostMedia) {
+        if (wantsCover(card)) assetQueue.front(coverJob(card));
+        var v = hostVideo(card);
+        if (!v || v.dataset.hostLoading === '1') return;
+        var job = videoJob(v);
+        if (intentKey && intentKey !== job.key) assetQueue.remove(intentKey);
+        intentKey = job.key;
+        assetQueue.front(job);
+        return;
+      }
+      var dv = card.querySelector('video.player');
+      if (dv && dv.getAttribute('src') && dv.preload !== 'auto') dv.preload = 'auto';
+    }, e.type === 'pointerover' ? 150 : 0);
+  }
+  grid.addEventListener('pointerover', onIntent, { passive: true });
+  grid.addEventListener('focusin', onIntent);
+  grid.addEventListener('touchstart', onIntent, { passive: true });
 
   function activateHostMode() {
     // Video: strip the direct src (kept as fallback) and stack a play overlay
@@ -1432,7 +1665,7 @@ ${cards.length ? toolbarHtml(filters) : ''}
       }
       attachPlayOverlay(v);
     });
-    setupCoverLoader();
+    hostMedia = true;
   }
 
   // Every player starts hidden behind its cover with a play overlay; the
@@ -1450,6 +1683,8 @@ ${cards.length ? toolbarHtml(filters) : ''}
 
   MCP.ready().then(function (ok) {
     if (ok && MCP.canReadResources()) activateHostMode();
+    mediaModeKnown = true;
+    preloadPage(true);
   });
 
   // Copy ID: puts the raw video id on the clipboard so it can be pasted into
