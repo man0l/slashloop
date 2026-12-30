@@ -5,6 +5,9 @@
 //          they connected (SLA-2003); owners always get the full feed.
 //          The reply's accountsFilter says whether narrowing is available
 //          to this caller and whether it was applied.
+//          &lane=a&lane=b keeps only the posts on accounts in those lanes,
+//          whoever connected them (an empty &lane= is the accounts without
+//          one); &include=lanes adds `lanes`, the ones there are to pick from.
 //   POST   /api/social/posts             → create a submission: one row per platform
 //   PATCH  /api/social/posts?id=<group>  → reschedule a group (409 while PROCESSING;
 //          400 time_in_past before now + 4 min, src/social/publish-window.ts);
@@ -34,7 +37,7 @@ import { socialStore, visibleOwnerIds, isInvitedMember, type MediaContent } from
 import { socialConfigFromEnv } from './social.js';
 import { setPostThumbnail } from '../src/social/thumbnail.js';
 import { answerSuggestion } from '../src/social/suggestions.js';
-import { applyToOwners, automateVisible, createPost, deleteVisible, listCalendar, markManualVisible, onlyAccounts, setAccountsVisible, setTrialReelVisible, type CreatePostInput } from '../src/social/posting.js';
+import { applyToOwners, automateVisible, calendarLanes, createPost, deleteVisible, listCalendar, markManualVisible, onlyAccounts, onlyLanes, setAccountsVisible, setTrialReelVisible, visibleIntegrations, type CreatePostInput } from '../src/social/posting.js';
 import type { GroupWriteResult } from '../src/social/store.js';
 import { publishDateProblem } from '../src/social/publish-window.js';
 
@@ -71,10 +74,14 @@ export async function GET(request: Request): Promise<Response> {
 
   const [owners, invited] = await Promise.all([visibleOwnerIds(claims.sub, claims.email), isInvitedMember(claims.sub, claims.email)]);
   const calendar = await listCalendar(owners, from, to);
+  const lanes = url.searchParams.get('include') === 'lanes' ? { lanes: calendarLanes(claims.sub, await visibleIntegrations(owners, false), calendar) } : {};
+
   const applied = invited && url.searchParams.get('accounts') === 'mine';
-  if (!applied) return json(200, { ...calendar, accountsFilter: { available: invited, applied: false } }, request);
-  const mine = await socialStore.listAllIntegrationsForOwner(claims.sub);
-  return json(200, { ...onlyAccounts(calendar, new Set(mine.map((i) => i.id))), accountsFilter: { available: true, applied: true } }, request);
+  const picked = url.searchParams.getAll('lane').map((name) => name.trim().toLowerCase() || null);
+  let feed = calendar;
+  if (applied) feed = onlyAccounts(feed, new Set((await socialStore.listAllIntegrationsForOwner(claims.sub)).map((i) => i.id)));
+  if (picked.length) feed = onlyLanes(feed, new Set(picked));
+  return json(200, { ...feed, ...lanes, accountsFilter: { available: invited, applied } }, request);
 }
 
 // ── create ──────────────────────────────────────────────────────────────────

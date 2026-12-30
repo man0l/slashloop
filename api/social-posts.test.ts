@@ -20,7 +20,7 @@ afterAll(() => {
   mock.module('../src/social/visibility.js', () => ({ ...REAL_VISIBILITY }));
 });
 
-const { PATCH, POST } = await import('./social-posts.js');
+const { GET, PATCH, POST } = await import('./social-posts.js');
 
 const IMG = { type: 'image', url: 'https://cdn.example.com/a.jpg' };
 let db: Database;
@@ -214,5 +214,66 @@ describe('manual → auto and the accounts of a post (SLA-1956)', () => {
     expect(res.status).toBe(400);
     expect(((await res.json()) as { error: string }).error).toBe('time_in_past');
     expect(rowsOf(groupId)).toHaveLength(1);
+  });
+});
+
+describe('lanes in the calendar feed (the iPhone app picks which to see and be reminded of)', () => {
+  type Feed = { groups: Array<{ groupId: string; state: string; posts: Array<{ account: { id: string } }> }>; lanes?: Array<{ lane: string | null; accounts: Array<{ id: string; mine: boolean }> }> };
+  const at = nowS() + 86_400;
+  const feed = async (query = ''): Promise<Feed> => {
+    const res = await GET(new Request(`https://api.test/api/social/posts?from=${at - 60}&to=${at + 60}${query}`, { headers: { Authorization: 'Bearer t' } }));
+    expect(res.status).toBe(200);
+    return (await res.json()) as Feed;
+  };
+  const shown = (f: Feed) => f.groups.map((g) => [g.groupId, g.posts.map((p) => p.account.id)]);
+  let both: string;
+  let sloane: string;
+
+  beforeEach(async () => {
+    for (const [id, lane] of [['calm', 'calmexam'], ['sloane', 'sloane'], ['spare', 'molly']] as const) {
+      db.run(
+        `INSERT INTO social_integrations (id, owner_id, provider, internal_id, profile, name, token, refresh_token, refresh_needed, disabled, error, tags, created_at, updated_at)
+         VALUES (?, 'alice', 'tiktok', ?, ?, 'n', 'T', 'R', 0, 0, NULL, ?, 0, 0)`,
+        [id, id, id, JSON.stringify([`lane:${lane}`])],
+      );
+    }
+    const manual = async (integrationIds: string[]) => {
+      const res = await POST(req('POST', { integrationIds, content: 'hi', media: [IMG], publishDate: at, manual: true }));
+      return ((await res.json()) as { groupId: string }).groupId;
+    };
+    both = await manual(['calm', 'tt-a']);
+    sloane = await manual(['sloane']);
+    // Sloane was connected by another invited login, which this caller doesn't see.
+    db.run("UPDATE social_integrations SET owner_id = 'someone-else' WHERE id = 'sloane'");
+  });
+
+  test('without lane the feed is whole and carries no lanes (what older apps and the web get)', async () => {
+    const all = await feed();
+    expect(all.groups.map((g) => g.groupId).sort()).toEqual([both, sloane].sort());
+    expect(all.lanes).toBeUndefined();
+  });
+
+  test('each picked lane shows, whoever connected its account; other accounts drop out', async () => {
+    expect(shown(await feed('&lane=sloane'))).toEqual([[sloane, ['sloane']]]);
+    expect(shown(await feed('&lane=calmexam'))).toEqual([[both, ['calm']]]);
+    expect((await feed('&lane=calmexam&lane=sloane')).groups).toHaveLength(2);
+    expect(shown(await feed('&lane='))).toEqual([[both, ['tt-a']]]);
+    expect(shown(await feed('&lane=gone'))).toEqual([]);
+  });
+
+  test('a group\'s state follows the lane it is narrowed to', async () => {
+    db.run("UPDATE social_posts SET state = 'ERROR' WHERE integration_id = 'tt-a'");
+    expect((await feed()).groups.find((g) => g.groupId === both)!.state).toBe('error');
+    expect((await feed('&lane=calmexam')).groups[0]!.state).toBe('posted_manually');
+  });
+
+  test('include=lanes lists every lane there is to pick, also while narrowed', async () => {
+    const { lanes } = await feed('&include=lanes&lane=calmexam');
+    expect(lanes!.map((l) => [l.lane, l.accounts.map((a) => [a.id, a.mine])])).toEqual([
+      ['calmexam', [['calm', true]]],
+      ['molly', [['spare', true]]],
+      ['sloane', [['sloane', false]]],
+      [null, [['tt-a', true]]],
+    ]);
   });
 });
