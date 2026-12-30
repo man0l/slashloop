@@ -182,17 +182,59 @@ export async function listCalendar(owners: string[], from: number, to: number): 
   return { groups: groupRows(rows.flat()), drafts: groupRows(drafts.flat()) };
 }
 
-/** Narrow a calendar to posts on the given connected accounts: other posts
- *  drop out of their group, groups left empty disappear, and each group's
- *  state is recomputed from the posts it keeps (SLA-2003: an invited
- *  account sees only the accounts it connected). */
-export function onlyAccounts<T extends { groups: CalendarGroup[]; drafts: CalendarGroup[] }>(calendar: T, accountIds: ReadonlySet<string>): T {
+type Calendar = { groups: CalendarGroup[]; drafts: CalendarGroup[] };
+
+/** Narrow a calendar post by post: other posts drop out of their group,
+ *  groups left empty disappear, and each group's state is recomputed from the
+ *  posts it keeps. */
+function onlyPosts<T extends Calendar>(calendar: T, keep: (post: CalendarGroup['posts'][number]) => boolean): T {
   const narrow = (groups: CalendarGroup[]) =>
     groups.flatMap((g) => {
-      const posts = g.posts.filter((p) => accountIds.has(p.account.id));
+      const posts = g.posts.filter(keep);
       return posts.length ? [{ ...g, posts, state: groupState(posts) }] : [];
     });
   return { ...calendar, groups: narrow(calendar.groups), drafts: narrow(calendar.drafts) };
+}
+
+/** Only the posts on the given connected accounts (SLA-2003: an invited
+ *  account sees only the accounts it connected). */
+export function onlyAccounts<T extends Calendar>(calendar: T, accountIds: ReadonlySet<string>): T {
+  return onlyPosts(calendar, (p) => accountIds.has(p.account.id));
+}
+
+/** Only the posts on accounts in the given lanes, whoever connected them;
+ *  null stands for the accounts without a lane. */
+export function onlyLanes<T extends Calendar>(calendar: T, lanes: ReadonlySet<string | null>): T {
+  return onlyPosts(calendar, (p) => lanes.has(p.account.lane));
+}
+
+export interface CalendarLane {
+  /** null = the accounts without a lane. */
+  lane: string | null;
+  /** `mine`: the caller connected it (what ?accounts=mine keeps). */
+  accounts: Array<{ id: string; provider: string; profile: string | null; name: string | null; mine: boolean }>;
+}
+
+/** The lanes a caller can pick from, by name (accounts without a lane last):
+ *  the lanes of the connected accounts they see, plus those of accounts that
+ *  only show through a post. An invited login doesn't see what another invited
+ *  login connected, but does see the owner's posts on it. */
+export function calendarLanes(userId: string, integrations: SocialIntegrationRow[], calendar: Calendar): CalendarLane[] {
+  const lanes = new Map<string | null, Map<string, CalendarLane['accounts'][number]>>();
+  const add = (lane: string | null, account: CalendarLane['accounts'][number]) => {
+    const accounts = lanes.get(lane) ?? new Map<string, CalendarLane['accounts'][number]>();
+    if (!accounts.has(account.id)) accounts.set(account.id, account);
+    lanes.set(lane, accounts);
+  };
+  for (const i of integrations) {
+    add(laneAndPrimary(parseStoredTags(i.tags)).lane, { id: i.id, provider: i.provider, profile: i.profile ?? null, name: i.name ?? null, mine: i.owner_id === userId });
+  }
+  for (const post of [...calendar.groups, ...calendar.drafts].flatMap((g) => g.posts)) {
+    add(post.account.lane, { id: post.account.id, provider: post.provider, profile: post.account.profile, name: post.account.name, mine: false });
+  }
+  return [...lanes]
+    .sort(([a], [b]) => (a === null ? 1 : b === null ? -1 : a.localeCompare(b)))
+    .map(([lane, accounts]) => ({ lane, accounts: [...accounts.values()] }));
 }
 
 // ── integrations ────────────────────────────────────────────────────────────
