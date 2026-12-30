@@ -73,7 +73,7 @@ function captionsMatch(a: string, b: string): boolean {
 
 type Want = { releaseUrl: string | null; publishDate: number; caption: string };
 
-function captionHit(want: Want, p: RecentPost): boolean {
+export function captionHit(want: Want, p: RecentPost): boolean {
   const caption = captionKey(want.caption);
   return (
     p.publishedAt >= want.publishDate - MATCH_BEFORE &&
@@ -84,6 +84,12 @@ function captionHit(want: Want, p: RecentPost): boolean {
 
 function isNear(p: RecentPost, publishDate: number): boolean {
   return p.publishedAt >= publishDate - NEAR_BEFORE && p.publishedAt <= publishDate + NEAR_AFTER;
+}
+
+/** The row's own link or caption names this post (no time-only guess). */
+export function claims(row: SocialPostRow, p: RecentPost): boolean {
+  const code = postShortcode(row.provider, row.release_url);
+  return code ? postShortcode(row.provider, p.permalink) === code : captionHit(wantOf(row), p);
 }
 
 /** `others`: the account's other pending MANUAL rows — a time-only match is
@@ -107,7 +113,7 @@ export function matchRecentPost(
   return others.some((o) => isNear(only, o.publishDate) || captionHit(o, only)) ? null : only;
 }
 
-const wantOf = (post: SocialPostRow): Want => ({ releaseUrl: post.release_url, publishDate: post.publish_date, caption: post.content ?? '' });
+export const wantOf = (post: SocialPostRow): Want => ({ releaseUrl: post.release_url, publishDate: post.publish_date, caption: post.content ?? '' });
 
 /** The account's held platform ids (store.takenReleaseIds), updated as rows
  *  are resolved within a tick. */

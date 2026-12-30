@@ -207,13 +207,16 @@ const INSIGHTS_HINTS: Record<string, string> = {
   no_data: 'Instagram returned no insights rows for the latest post (too new, or the account type does not report them).',
 };
 
-/** Instagram only: whether views/reach/saves/shares can be read for this account. */
+const TIKTOK_LIST_HINT = 'TikTok refused to list this account\'s videos: it was connected without the video.list permission, so posts made by hand cannot be found and views cannot be read. Reconnect the account in the web app and accept every permission.';
+
+/** Instagram: whether views/reach/saves/shares can be read for this account.
+ *  TikTok: whether its videos can be listed (hand-made posts found, views read). */
 function presentInsights(row: SocialIntegrationRow): { insights?: string; insightsReason?: string; insightsHint?: string } {
-  if (row.provider !== 'instagram') return {};
+  if (row.provider !== 'instagram' && row.provider !== 'tiktok') return {};
   const status = row.insights_status;
   if (!status) return { insights: 'unknown' };
   if (status === 'ok') return { insights: 'available' };
-  const hint = INSIGHTS_HINTS[status];
+  const hint = row.provider === 'tiktok' ? TIKTOK_LIST_HINT : INSIGHTS_HINTS[status];
   return { insights: 'unavailable', insightsReason: status, ...(hint ? { insightsHint: hint } : {}) };
 }
 
@@ -284,6 +287,7 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
       + 'Returns each account id (use as integrationIds in create_social_post), provider, handle and status: active, reconnect_needed '
       + '(token expired — the user must reconnect in the web app) or disabled. Tokens are never returned. '
       + 'Instagram accounts also carry `insights` (available | unavailable | unknown) with `insightsReason`/`insightsHint` when views/reach/saves/shares cannot be read. '
+      + 'TikTok accounts carry the same `insights` fields: unavailable = the account must be reconnected before its hand-made posts can be found and its views read. '
       + 'Instagram accounts also carry `trialReels` {eligible, reason: eligible | too_few_followers | unknown, followers, accountType, minFollowers}: '
       + 'auto-detected from the account (200+ followers for Business/Creator, 1,000+ for personal) — only eligible accounts can take trialReel in create_social_post. '
       + 'Each account also carries `tags`, `lane` and `primary` (see tag_social_account). '
@@ -814,7 +818,7 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
       + 'Pass groupId for every post in the group, or postId for one post. releaseUrl / releaseUrls optionally record where it went live (call again to add them later): '
       + 'each link lands only on the post of its own platform (an instagram.com link on the Instagram post, never on Threads); errors release_url_no_match when no post '
       + 'in the target is on that link\'s platform, release_url_ambiguous when two are (pass postId). '
-      + 'Instagram, Threads and YouTube posts are then looked up on the connected account (by link, else by caption/title and time — this also finds Instagram\'s automatic share to Threads); '
+      + 'Instagram, Threads, YouTube and TikTok posts are then looked up on the connected account (by link, else by caption/title and time — this also finds Instagram\'s automatic share to Threads); '
       + 'once found they turn published with the real permalink and their views count in get_social_stats. '
       + 'Already-published posts are not touched. Returns error "processing" while a post in the group is publishing right now. Free.',
     {

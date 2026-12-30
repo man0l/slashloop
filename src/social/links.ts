@@ -3,6 +3,7 @@
 // never the Threads post's link), and the manual lookup (manual-lookup.ts)
 // matches a link to the account's own media by its shortcode.
 
+import { parseVideoLink, resolveShortLink } from '../lib/tools-video-url.js';
 import type { ProviderId } from './types.js';
 
 const HOSTS: Array<[ProviderId, RegExp]> = [
@@ -30,6 +31,8 @@ const SHORTCODE: Partial<Record<ProviderId, (u: URL) => string | null | undefine
   instagram: (u) => /\/(?:p|reels?|tv)\/([A-Za-z0-9_-]+)/.exec(u.pathname)?.[1],
   // /@user/post/X
   threads: (u) => /\/post\/([A-Za-z0-9_-]+)/.exec(u.pathname)?.[1],
+  // /@user/video/X, /@user/photo/X — the numeric post id.
+  tiktok: (u) => /\/(?:video|photo)\/(\d+)/.exec(u.pathname)?.[1],
   // watch?v=X, /shorts/X, /live/X, youtu.be/X — the 11-char video id.
   youtube: (u) =>
     u.searchParams.get('v') ?? (u.hostname.endsWith('youtu.be') ? /^\/([A-Za-z0-9_-]{11})/ : /\/(?:shorts|live|embed)\/([A-Za-z0-9_-]{11})/).exec(u.pathname)?.[1],
@@ -43,6 +46,16 @@ export function postShortcode(provider: ProviderId, url: string | null | undefin
   } catch {
     return null;
   }
+}
+
+/** The link the TikTok app's share button copies (vm.tiktok.com/X) names no
+ *  post: follow it to the video's own URL. Any other link, or one that does
+ *  not lead to a video, is returned as is. */
+export async function expandShortLink(url: string): Promise<string> {
+  const parsed = parseVideoLink(url);
+  if (parsed.kind !== 'short') return url;
+  const target = await resolveShortLink(parsed.url, fetch);
+  return target && 'url' in target ? target.url : url;
 }
 
 export type LinkRouteError = { error: 'invalid_release_url' | 'release_url_no_match' | 'release_url_ambiguous'; message: string };

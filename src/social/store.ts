@@ -941,13 +941,16 @@ export async function unpostedDrafts(integrationId: string, since: number, limit
 }
 
 /** The draft was posted: its row takes the post's id, link and time, and
- *  replaces the row discovery may have imported for it meanwhile. */
+ *  replaces the row discovery may have imported for it meanwhile, whose
+ *  metrics history it keeps. */
 export async function linkDraft(id: string, integrationId: string, post: { id: string; permalink: string; publishedAt: number }, now = nowSeconds()): Promise<void> {
+  const imported = "integration_id = ?1 AND release_id = ?2 AND json_extract(settings, '$.discovered') = 1";
   await rawBatch([
     {
-      sql: "DELETE FROM social_posts WHERE integration_id = ?1 AND release_id = ?2 AND json_extract(settings, '$.discovered') = 1",
-      params: [integrationId, post.id],
+      sql: `UPDATE OR REPLACE social_post_metrics_daily SET post_id = ?3 WHERE post_id IN (SELECT id FROM social_posts WHERE ${imported})`,
+      params: [integrationId, post.id, id],
     },
+    { sql: `DELETE FROM social_posts WHERE ${imported}`, params: [integrationId, post.id] },
     {
       sql: `UPDATE social_posts SET release_id = ?2, release_url = ?3, published_at = ?4, metrics_next_at = ?5, metrics_error = NULL, updated_at = ?5
             WHERE id = ?1 AND state = 'PUBLISHED'`,
