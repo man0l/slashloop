@@ -130,7 +130,18 @@ describe('list_social_accounts', () => {
     expect(byId['ig-ok'].insights).toBe('available');
     expect(byId['ig-bad']).toMatchObject({ insights: 'unavailable', insightsReason: 'personal_account' });
     expect(byId['ig-bad'].insightsHint).toContain('Business/Creator');
-    expect(byId['tt-a'].insights).toBeUndefined();
+  });
+
+  test('TikTok accounts connected without video.list say they need a reconnect', async () => {
+    addIntegration('tt-old', 'alice', 'tiktok');
+    addIntegration('yt-a', 'alice', 'youtube');
+    db.run("UPDATE social_integrations SET insights_status = 'missing_permission' WHERE id = 'tt-old'");
+    const { body } = await call('list_social_accounts');
+    const byId = Object.fromEntries(body.accounts.map((a: { id: string }) => [a.id, a]));
+    expect(byId['tt-old']).toMatchObject({ status: 'active', insights: 'unavailable', insightsReason: 'missing_permission' });
+    expect(byId['tt-old'].insightsHint).toContain('video.list');
+    expect(byId['tt-a'].insights).toBe('unknown');
+    expect(byId['yt-a'].insights).toBeUndefined();
   });
 
   test('no accounts → connect URL hint', async () => {

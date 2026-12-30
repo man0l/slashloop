@@ -84,6 +84,8 @@ describe('links', () => {
     expect(postShortcode('youtube', 'https://youtube.com/shorts/d5MZ2Xbqbrc?si=x')).toBe('d5MZ2Xbqbrc');
     expect(postShortcode('youtube', 'https://youtu.be/d5MZ2Xbqbrc')).toBe('d5MZ2Xbqbrc');
     expect(postShortcode('youtube', 'https://www.youtube.com/@mogging-u4s')).toBeNull();
+    expect(postShortcode('tiktok', 'https://www.tiktok.com/@a.b/video/7724345468041301278?_r=1')).toBe('7724345468041301278');
+    expect(postShortcode('tiktok', 'https://www.tiktok.com/messages')).toBeNull();
   });
 
   test('routeLinks sends each link to its own post', () => {

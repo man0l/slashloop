@@ -8,7 +8,7 @@ import { createRegistry, getProvider } from './registry.js';
 import * as socialStore from './store.js';
 import type { GroupWriteResult } from './store.js';
 import { laneAndPrimary, parseStoredTags } from './rotation.js';
-import { routeLinks, type LinkRouteError } from './links.js';
+import { expandShortLink, routeLinks, type LinkRouteError } from './links.js';
 import { TRIAL_GRADUATIONS, trialGraduation, trialReelProblem, wantsTrialReel, type TrialGraduation } from './trial-reels.js';
 import { parseSuggestion } from './suggestions.js';
 import { METRIC_KEYS } from './types.js';
@@ -372,7 +372,7 @@ export async function markManualVisible(owners: string[], target: { groupId?: st
       .flat()
       .filter((row) => socialStore.MANUAL_SOURCES.includes(row.state));
     for (const row of markable) providerOf.set(row.id, row.provider);
-    const routed = routeLinks(markable, urls);
+    const routed = routeLinks(markable, await Promise.all(urls.map(expandShortLink)));
     if (!routed.ok) return routed;
     links = routed.links;
   }

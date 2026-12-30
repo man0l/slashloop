@@ -4,8 +4,9 @@
 // it. This phase lists each account's latest posts through the platform's own
 // API (the same recentPosts listing manual-lookup.ts uses; no scraping) and:
 //
-//   1. resolves the account's pending MANUAL rows first (resolveManual), so a
-//      post the user planned in Slashloop lands on its own row, not a twin;
+//   1. resolves the account's unfinished drafts (linkPostedDrafts) and pending
+//      MANUAL rows first (resolveManual), so a post the user planned in
+//      Slashloop lands on its own row, not a twin;
 //   2. imports every other post no row holds as a PUBLISHED row of its own
 //      group (settings.discovered = true), first metrics sync due now;
 //   3. files an "is this your post?" suggestion on every MANUAL row still
@@ -26,9 +27,9 @@ import { createRegistry, getProvider } from './registry.js';
 import * as store from './store.js';
 import { isMetricsUnavailable, isSubrequestLimit } from './errors.js';
 import { METRICS_WINDOW, withFreshToken } from './metrics.js';
-import { LOOKUP_WINDOW, MATCH_BEFORE, resolveManual } from './manual-lookup.js';
+import { captionHit, claims, LOOKUP_WINDOW, MATCH_BEFORE, resolveManual, wantOf, type HeldIds } from './manual-lookup.js';
 import { refreshSuggestions } from './suggestions.js';
-import type { RecentPost, SocialConfig, SocialIntegrationRow, SocialProvider } from './types.js';
+import type { RecentPost, SocialConfig, SocialIntegrationRow, SocialPostRow, SocialProvider } from './types.js';
 
 const MINUTE = 60;
 
@@ -67,10 +68,11 @@ export async function socialDiscoveryTick(cfg: SocialConfig, options: DiscoveryO
       const recent = await withFreshToken(provider, cfg, integration, now, (token) =>
         provider.recentPosts!({ token, integration: { internalId: integration.internal_id, profile: integration.profile ?? '' } }),
       );
-      if (provider.publishedDraftId) await linkPostedDrafts(provider, integration, recent, now);
+      await saveListable(integration, 'ok');
       const ids = await store.takenReleaseIds(integration.id, recent.map((p) => p.id));
 
       const pending = await store.pendingManualPosts(integration.id, now - LOOKUP_WINDOW, now + MATCH_BEFORE);
+      if (provider.publishedDraftId) await linkPostedDrafts(provider, integration, recent, ids, pending, now);
       for (const post of [...pending]) {
         if (await resolveManual(post, recent, ids, now, pending)) report.matched++;
       }
@@ -104,28 +106,60 @@ export async function socialDiscoveryTick(cfg: SocialConfig, options: DiscoveryO
       // Invocation fetch cap: every later call fails too — the rest stay due.
       if (isSubrequestLimit(err)) break;
       report.failed++;
-      if (!isMetricsUnavailable(err)) console.warn(`[social] discovery ${integration.provider} ${integration.id}: ${(err as Error).message || 'listing failed'}`);
+      if (isMetricsUnavailable(err)) await saveListable(integration, 'missing_permission');
+      else console.warn(`[social] discovery ${integration.provider} ${integration.id}: ${(err as Error).message || 'listing failed'}`);
       await store.markDiscoveryFailed(integration.id, now + DISCOVERY_INTERVAL);
     }
   }
   return report;
 }
 
-/** Drafts looked up per account and run. */
+/** TikTok lists an account's videos only with the video.list grant: keep
+ *  whether it has it, so list_social_accounts can ask for a reconnect.
+ *  (Other platforms' insights_status is written by the metrics sync.) */
+async function saveListable(integration: SocialIntegrationRow, status: 'ok' | 'missing_permission'): Promise<void> {
+  if (integration.provider !== 'tiktok' || integration.insights_status === status) return;
+  await store.saveInsightsStatus(new Map([[integration.id, status]]));
+}
+
+/** Drafts read per account and run, and how many of them (the newest) are
+ *  looked up on the platform. */
+const DRAFTS_READ = 50;
 const DRAFTS_PER_RUN = 5;
 
-/** A draft Slashloop sent that the user then posted from the platform's app:
- *  its row takes the real post id, so it is tracked instead of a twin. */
-async function linkPostedDrafts(provider: SocialProvider, integration: SocialIntegrationRow, recent: RecentPost[], now: number): Promise<void> {
+/** A draft Slashloop sent whose video the user then posted: its row takes the
+ *  real post id, so it is tracked instead of a twin. The platform names the
+ *  post only when that very draft was finished in the app; a video uploaded by
+ *  hand instead is found by its caption, posted after the draft was sent. */
+async function linkPostedDrafts(provider: SocialProvider, integration: SocialIntegrationRow, recent: RecentPost[], ids: HeldIds, pending: SocialPostRow[], now: number): Promise<void> {
   if (!recent.length) return;
-  for (const draft of await store.unpostedDrafts(integration.id, now - LOOKUP_WINDOW, DRAFTS_PER_RUN)) {
+  const link = async (draft: SocialPostRow, post: RecentPost) => {
+    await store.linkDraft(draft.id, integration.id, post, now);
+    ids.discovered.delete(post.id);
+    ids.held.add(post.id);
+  };
+
+  const unlinked: SocialPostRow[] = [];
+  for (const [i, draft] of (await store.unpostedDrafts(integration.id, now - LOOKUP_WINDOW, DRAFTS_READ)).entries()) {
+    let post: RecentPost | undefined;
     try {
-      const id = await provider.publishedDraftId!(integration.token, draft.release_id!);
-      const post = id && recent.find((p) => p.id === id);
-      if (post) await store.linkDraft(draft.id, integration.id, post, now);
+      const id = i < DRAFTS_PER_RUN ? await provider.publishedDraftId!(integration.token, draft.release_id!) : null;
+      post = id ? recent.find((p) => p.id === id) : undefined;
     } catch (err) {
       if (isSubrequestLimit(err)) throw err;
       console.warn(`[social] draft ${draft.id}: ${(err as Error).message}`);
     }
+    if (post) await link(draft, post);
+    else unlinked.push(draft);
+  }
+
+  // Newest draft first, each taking the first matching video after it: the
+  // same caption sent twice pairs up in order.
+  const oldestFirst = [...recent].sort((a, b) => a.publishedAt - b.publishedAt);
+  for (const draft of unlinked) {
+    const post = oldestFirst.find(
+      (p) => !ids.held.has(p.id) && p.publishedAt >= draft.publish_date && captionHit(wantOf(draft), p) && !pending.some((row) => claims(row, p)),
+    );
+    if (post) await link(draft, post);
   }
 }

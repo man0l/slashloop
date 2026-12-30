@@ -34,14 +34,18 @@ workspace-scoped. OAuth connecting happens in the web app, never over MCP.
    `posted_manually`). `mark_social_post_manual({ groupId | postId, releaseUrl?, releaseUrls? })`
    switches an existing draft/queued/errored post to that state. Each link lands
    only on the post of its own platform (an Instagram link never on Threads).
-   Instagram/Threads/YouTube posts are then found on the account (by link, else
+   Instagram/Threads/YouTube/TikTok posts are then found on the account (by link, else
    caption or title and time — incl. Instagram's auto-share to Threads) and turn `published`, so
    their views count in `get_social_stats`; until then they add no views.
-   A post made on a connected Instagram/Threads/YouTube/Facebook account with no
+   A post made on a connected Instagram/Threads/YouTube/Facebook/TikTok account with no
    Slashloop post at all is found too (each account is listed every ~30 min,
    the first time back 30 days) and shows as its own `published` group with
    `discovered: true`, tracked like any other. A `posted_manually` post created
    later for it takes that post over instead of adding a second one.
+   TikTok: a draft sent to the inbox takes its video's link once posted, also
+   when the user uploaded the video by hand with the same caption. A TikTok
+   account with `insights: "unavailable"` in `list_social_accounts` cannot be
+   listed until the user reconnects it in the web app.
    `list_social_posts` returns at most `limit` groups (default 50); narrow it with
    `state` (e.g. `["queued"]`) and `lane`, or page with `truncated.nextFrom`.
 6. Instagram Trial Reels (shown to non-followers first, on the profile only once
