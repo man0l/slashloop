@@ -27,16 +27,18 @@
     { "binding": "R2_THUMBS", "bucket_name": "slashloop-thumbs" },
     { "binding": "R2_MEDIA", "bucket_name": "slashloop-media" }
   ],
-  // Same-zone fetch() from this Worker (mcp.slashloop.dev) goes to the origin and skips the
-  // slashloop.dev/* zone routes, so pushToSite (src/cf/tools-lookup.ts) reaches the site Worker
-  // through this binding instead.
-  "services": [{ "binding": "SITE", "service": "slashloop-site" }],
   // ── Service bindings ────────────────────────────────────────────────────
-  // Scheduled-post media rendered by reel-remotion lives on its workers.dev
-  // URL. A plain fetch() from this Worker to another Worker on the same
-  // account answers `404 error code: 1042` (SLA-1982), so those URLs are read
-  // through this binding (src/lib/worker-fetch.ts).
+  // One array for all of them: a second "services" key silently replaces the
+  // first (src/cf/wrangler-config.test.ts fails on duplicate keys).
   "services": [
+    // Same-zone fetch() from this Worker (mcp.slashloop.dev) goes to the origin and skips the
+    // slashloop.dev/* zone routes, so pushToSite (src/cf/tools-lookup.ts) reaches the site Worker
+    // through this binding instead.
+    { "binding": "SITE", "service": "slashloop-site" },
+    // Scheduled-post media rendered by reel-remotion lives on its workers.dev
+    // URL. A plain fetch() from this Worker to another Worker on the same
+    // account answers `404 error code: 1042` (SLA-1982), so those URLs are read
+    // through this binding (src/lib/worker-fetch.ts).
     { "binding": "REEL_REMOTION", "service": "reel-remotion" }
   ],
   "kv_namespaces": [
