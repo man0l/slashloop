@@ -575,7 +575,7 @@ export function registerSocialTools(server: McpServer, d: SocialToolDeps = defau
       settings: z
         .record(z.string(), z.record(z.string(), z.unknown()))
         .optional()
-        .describe('Per-account provider settings keyed by integration id (e.g. TikTok privacy, Pinterest board, Instagram thumbOffsetMs = Reel cover frame in ms when no thumbnail is set; default 1000).'),
+        .describe('Per-account provider settings keyed by integration id (e.g. TikTok privacy, Pinterest board, Instagram thumbOffsetMs = Reel cover frame in ms when no thumbnail is set; default 1000). madeWithAi: true turns on the platform AI label on Instagram (AI info), YouTube (altered or synthetic content) and TikTok; set it for realistic AI-generated or AI-edited media.'),
       trialReel: z.boolean().optional().describe('Instagram: publish as a Trial Reel (non-followers first). Eligible accounts only; single video.'),
       trialGraduation: z.enum(TRIAL_GRADUATIONS).optional().describe('With trialReel: SS_PERFORMANCE (default — Instagram shares it with followers if it performs well) or MANUAL (the user graduates it in the app).'),
     },
