@@ -292,6 +292,21 @@ describe('instagram provider', () => {
       expect(body.has('cover_url')).toBe(false);
     });
 
+    test('madeWithAi sets the AI label on a single post, and only when it is exactly true', async () => {
+      expect((await containerBodies(post([{ type: 'video', url: clip }], { madeWithAi: true })))[0].get('is_ai_generated')).toBe('true');
+      for (const madeWithAi of [undefined, false, 'false']) {
+        expect((await containerBodies(post([{ type: 'video', url: clip }], { madeWithAi })))[0].has('is_ai_generated')).toBe(false);
+      }
+    });
+
+    test('madeWithAi goes on the carousel container, never on its children', async () => {
+      const bodies = await containerBodies(post([
+        { type: 'image', url: 'https://cdn.example.com/1.jpg' },
+        { type: 'image', url: 'https://cdn.example.com/2.jpg' },
+      ], { madeWithAi: true }));
+      expect(bodies.map((b) => b.get('is_ai_generated'))).toEqual([null, null, 'true']);
+    });
+
     test('per-account thumbOffsetMs overrides the default; junk values fall back', async () => {
       expect((await containerBodies(post([{ type: 'video', url: clip }], { thumbOffsetMs: 2500 })))[0].get('thumb_offset')).toBe('2500');
       expect((await containerBodies(post([{ type: 'video', url: clip }], { thumbOffsetMs: 'x' })))[0].get('thumb_offset')).toBe('1000');

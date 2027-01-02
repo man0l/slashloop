@@ -175,6 +175,8 @@ export class YouTubeProvider implements SocialProvider {
         status: {
           privacyStatus: str(ctx.post.settings.privacy) || 'public',
           selfDeclaredMadeForKids: Boolean(ctx.post.settings.madeForKids),
+          // Altered or synthetic content disclosure; write-only, videos.list never returns it.
+          ...(ctx.post.settings.madeWithAi === true ? { containsSyntheticMedia: true } : {}),
         },
       }),
       classify: this.classify,

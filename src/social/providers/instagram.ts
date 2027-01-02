@@ -333,6 +333,8 @@ export class InstagramProvider implements SocialProvider {
         // Caption rides on the single container — Meta rejects captions on
         // carousel children (the caption goes on the CAROUSEL container).
         params.caption = ctx.post.message;
+        // AI info label. Like the caption, Meta rejects it on carousel children.
+        if (ctx.post.settings?.madeWithAi === true) params.is_ai_generated = 'true';
       }
 
       const created = await this.graph<{ id?: string }>(`/${igId}/media`, params, { method: 'POST' });
@@ -346,6 +348,7 @@ export class InstagramProvider implements SocialProvider {
         media_type: 'CAROUSEL',
         children: containers.map((c) => c.creationId).join(','),
         caption: ctx.post.message,
+        ...(ctx.post.settings?.madeWithAi === true ? { is_ai_generated: 'true' } : {}),
       }, { method: 'POST' });
       if (!created.id) throw new BadBodyError('Instagram did not create the carousel container');
       containers.push({ creationId: String(created.id), kind: 'carousel', published: false });
